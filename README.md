@@ -1,0 +1,115 @@
+# Japanese Transcriber
+
+> **Status:** versão inicial — as funcionalidades principais estão prontas, mas o layout ainda não é o definitivo.
+> A versão Windows foi implementada, porém ainda não foi testada em uma máquina Windows real.
+
+Ouve o áudio do computador (vídeos, anime, podcasts, chamadas…) e transcreve o japonês em tempo real:
+
+- **Japonês** (com kanji) · **Kana** (hiragana/katakana) · **Romaji** · **Tradução** — exiba qualquer combinação,
+  com configurações **independentes** para a legenda flutuante (barra superior) e para o texto da sessão.
+- Tradução **offline** direto do japonês (NLLB-200, ~620 MB, um download para ~50 idiomas na lista).
+  Obs.: o português do NLLB tende ao de Portugal.
+- **Legenda flutuante** sobre qualquer janela, enquanto você assiste.
+- **Sessões** salvas com texto + áudio, contador de tempo escutado e de palavras em japonês.
+- Clique em qualquer palavra para ver **significado, leitura, conjugação e kanji** no idioma escolhido (JMdict/KANJIDIC2 offline).
+- Palavras que o Whisper escreve só em kana ganham kanji quando é a escrita usual (けさ → 今朝); sessões antigas podem ser atualizadas com **↻ Reprocessar**.
+- Reproduza o áudio da sessão com a **palavra falada destacada em tempo real**; clique no horário para ouvir daquele ponto.
+
+Feito para **macOS (13+)** e **Windows (10/11)** com as mesmas funcionalidades.
+
+## Usando o executável
+
+O executável é gerado com `./run.sh build` (macOS) ou pelo GitHub Actions (Windows e macOS — veja abaixo).
+
+| Sistema | Como abrir |
+|---|---|
+| macOS | Descompacte `JapaneseTranscriber-macOS.zip` e arraste **Japanese Transcriber.app** para *Aplicativos*. Na 1ª vez: clique com o botão direito → **Abrir** (o app não é assinado pela Apple). |
+| Windows | Descompacte `JapaneseTranscriber-Windows.zip` e execute `JapaneseTranscriber\JapaneseTranscriber.exe`. Se o SmartScreen avisar: **Mais informações → Executar assim mesmo**. |
+
+**Primeiro uso**
+
+1. Clique em **● Ouvir**. Na primeira vez o app baixa o modelo de transcrição, com barra de progresso (*small* ≈ 480 MB).
+2. **macOS:** o sistema pede a permissão **Gravação de Tela e Áudio do Sistema** — permita e reabra o app.
+   (Com a tela bloqueada, o app usa a captura via Core Audio, que pede a permissão *Gravação de Áudio do Sistema*.)
+3. Escolha o idioma da tradução na barra — se o tradutor não estiver instalado, o app oferece o download (~620 MB, uma vez).
+4. Clique numa palavra: na 1ª vez, o app oferece baixar o dicionário (~25 MB).
+
+Tudo fica em: macOS `~/Library/Application Support/JapaneseTranscriber` · Windows `%LOCALAPPDATA%\JapaneseTranscriber`
+(também acessível em ⚙ Configurações → Armazenamento).
+
+**Dicas**
+
+- Modelos: *small* é o equilíbrio padrão; *medium* / *large-v3-turbo* são mais precisos, mas exigem uma máquina mais forte. No Windows com placa NVIDIA, escolha *GPU (CUDA)*; em Mac Apple Silicon, *GPU Apple (Metal)*.
+- Em vez do áudio do sistema, dá para escolher qualquer microfone ou dispositivo de entrada (ex.: BlackHole, VB-Cable) na lista ao lado do botão Ouvir.
+- Legenda flutuante: arraste para mover, canto inferior direito para redimensionar (ela fica fixa onde você deixar), roda do mouse para o tamanho da fonte, duplo clique para ocultar. Se ela sumir, use ⚙ → Aparência → Recentralizar legenda.
+- Ctrl + roda do mouse muda o tamanho do texto da sessão; Espaço toca/pausa.
+
+## Rodando e gerando o executável — `run.sh`
+
+Tudo é centralizado no `run.sh` (macOS/Linux). Ele cria o ambiente Python, instala as dependências
+e compila o ajudante de áudio **somente quando necessário**.
+
+```bash
+./run.sh              # prepara o ambiente se preciso e abre o app
+./run.sh debug        # abre com log detalhado no terminal
+./run.sh selftest     # verifica se todos os componentes funcionam
+./run.sh log          # acompanha o log do app em tempo real
+./run.sh setup        # reinstala dependências e recompila o ajudante
+./run.sh build        # gera dist/Japanese Transcriber.app
+./run.sh build zip    # gera o .app e também dist/JapaneseTranscriber-macOS.zip para distribuir
+./run.sh clean        # apaga build/ e dist/
+./run.sh reset-env    # recria o .venv do zero
+```
+
+**Assinatura no macOS:** o `./run.sh build` assina o app com um certificado local fixo, criado na primeira vez
+num chaveiro separado (`~/Library/Keychains/jtranscriber-signing.keychain-db`, com senha aleatória guardada no
+Chaveiro de login). Assim a permissão de *Gravação de Tela e Áudio do Sistema* continua valendo após novos builds.
+Não é um certificado da Apple: para distribuir publicamente sem avisos é preciso um Developer ID.
+
+Requisitos para rodar a partir do código: Python 3.10+ e, no macOS, as Command Line Tools
+(`xcode-select --install`). Ao rodar pelo terminal, a permissão de **Gravação de Tela e Áudio do Sistema**
+deve ser dada ao app do terminal (Terminal, iTerm ou VS Code), que depois precisa ser reaberto.
+
+**Windows:** `scripts\build_windows.bat` gera `dist\JapaneseTranscriber\JapaneseTranscriber.exe` (o executável
+de cada sistema precisa ser gerado naquele sistema). Sem uma máquina Windows, rode o workflow
+**Build executables** (`.github/workflows/build.yml`) no GitHub Actions: ele gera os zips de Windows e macOS.
+
+**Problemas?** O log fica em `logs/app.log` dentro da pasta de dados (⚙ Configurações → Armazenamento → Abrir log).
+O medidor verde ao lado do botão **Ouvir** mostra se o áudio está chegando.
+
+## Como funciona
+
+```
+áudio do sistema ──► segmentação por pausas ──► Whisper (faster-whisper) ──► frases com tempo por palavra
+ macOS: ScreenCaptureKit / Core Audio Tap         texto provisório a cada ~1 s      │
+ Windows: WASAPI loopback                                                          ▼
+                                     fugashi + UniDic (kana, lema) · cutlet (romaji) · NLLB-200/CTranslate2 (tradução)
+                                                                                   │
+                                   sessão: meta.json + segments.jsonl + audio.wav  ◄┘──► interface + legenda
+```
+
+| Pasta | Conteúdo |
+|---|---|
+| `jtranscriber/engine.py` | captura → segmentação → transcrição → tradução (threads) |
+| `jtranscriber/audio/` | captura por SO, WAV contínuo, reprodutor |
+| `jtranscriber/japanese.py` | tokenização, kana, romaji, alinhamento de tempo |
+| `jtranscriber/translation.py` | tradutor NLLB-200 (download e uso com CTranslate2) |
+| `jtranscriber/dictionary.py` | JMdict + KANJIDIC2 → SQLite |
+| `jtranscriber/sessions.py` | sessões em disco |
+| `jtranscriber/ui/` | janela principal, texto clicável, legenda, popup, configurações |
+| `native/macos/jt_audiocap.swift` | ajudante de captura do áudio do sistema no macOS |
+
+Silêncios longos não são gravados: o contador de tempo mostra o áudio realmente escutado.
+
+## Créditos e licenças de terceiros
+
+O app baixa estes componentes na primeira vez que são usados; cada um tem sua própria licença:
+
+| Componente | Uso | Licença |
+|---|---|---|
+| [Whisper](https://github.com/openai/whisper) via [faster-whisper](https://github.com/SYSTRAN/faster-whisper) | transcrição | MIT |
+| [NLLB-200](https://huggingface.co/facebook/nllb-200-distilled-600M) (Meta) | tradução | **CC-BY-NC 4.0 — uso não comercial** |
+| [JMdict / KANJIDIC2](https://www.edrdg.org/) via [jmdict-simplified](https://github.com/scriptin/jmdict-simplified) | dicionário | CC BY-SA 4.0 (EDRDG) |
+| [UniDic](https://clrd.ninjal.ac.jp/unidic/) (unidic-lite) + [fugashi](https://github.com/polm/fugashi) | análise do japonês | BSD / MIT |
+| [cutlet](https://github.com/polm/cutlet) | romaji | MIT |
+| [Qt for Python (PySide6)](https://doc.qt.io/qtforpython/) | interface | LGPL v3 |

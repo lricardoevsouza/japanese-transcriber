@@ -1,0 +1,42 @@
+# --- ambiente e build
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+native/macos/jt_audiocap
+assets/icon.iconset/
+
+# --- certificados, chaves e segredos (nunca versionar)
+*.p12
+*.pfx
+*.pem
+*.key
+*.cer
+*.crt
+*.csr
+*.keychain
+*.keychain-db
+*.mobileprovision
+*.provisionprofile
+.env
+.env.*
+*.secret
+*secrets*
+
+# --- dados do usuário (sessões, áudios, modelos, dicionário, logs)
+*.log
+logs/
+sessions/
+*.wav
+*.sqlite
+*.sqlite-*
+models/
+*.part
+settings.json
+
+# --- sistema e editores
+.DS_Store
+.vscode/
+.idea/
+.claude/

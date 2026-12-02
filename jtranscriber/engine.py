@@ -1,0 +1,513 @@
+"""Motor em tempo real: captura → segmentação por pausas → Whisper → análise → tradução.
+
+Roda em threads próprias e comunica com a interface por sinais Qt.
+"""
+from __future__ import annotations
+
+import logging
+import queue
+import re
+import threading
+import time
+import traceback
+
+import numpy as np
+from PySide6.QtCore import QObject, Signal
+
+from . import japanese
+from .audio import SAMPLE_RATE
+from .audio.capture import make_source
+from .config import Settings
+from . import models
+from .sessions import Session
+from .translation import Translator
+
+log = logging.getLogger(__name__)
+
+# Frases que o Whisper costuma "alucinar" em silêncio/música.
+HALLUCINATIONS = [
+    "ご視聴ありがとうございました", "ご視聴ありがとうございます", "チャンネル登録",
+    "最後までご視聴", "字幕", "おやすみなさい。", "ありがとうございました。",
+    "日本語の会話の書き起こし",
+]
+
+SOUND_RMS = 0.004          # abaixo disso é considerado silêncio
+MAX_SEGMENT_S = 8.0        # força o fechamento de um trecho longo
+EARLY_COMMIT_S = 2.5       # a partir daqui, frases completas são confirmadas sem esperar pausa
+SENTENCE_END = {"。", "！", "？", "!", "?", "…"}
+END_SILENCE_S = 0.6        # pausa que encerra uma frase
+KEEP_SILENCE_S = 1.0       # silêncio mantido na gravação (o resto é descartado)
+PARTIAL_EVERY_S = 1.0
+# Texto de contexto em japonês natural (com kanji e pontuação): o Whisper imita o estilo do prompt,
+# o que reduz frases inteiras em hiragana e números por extenso.
+PROMPT_PREFIX = "以下は、日本語の会話の書き起こしです。"
+
+
+class Engine(QObject):
+    partial = Signal(str, str, list)      # session_id, texto provisório, tokens (kana/romaji)
+    partial_translation = Signal(str, str, str, str)  # session_id, texto, idioma, tradução
+    segment_added = Signal(str, dict)     # session_id, segmento
+    segment_updated = Signal(str, dict)   # session_id, segmento (traduções novas)
+    stats = Signal(str, float, int)       # session_id, duração, palavras
+    level = Signal(float)                 # nível do áudio capturado (0–1), para o medidor
+    status = Signal(str)
+    error = Signal(str)
+    state_changed = Signal(bool)          # ouvindo?
+    reprocessed = Signal(str)             # session_id
+
+    def __init__(self, settings: Settings, translator: Translator, dictionary=None):
+        super().__init__()
+        self.settings = settings
+        self.translator = translator
+        self.dictionary = dictionary
+        self._model = None
+        self._model_key = None
+        self._model_lock = threading.Lock()
+        self._audio_q: queue.Queue = queue.Queue()
+        self._tr_q: queue.Queue = queue.Queue()
+        self._running = False
+        self._source = None
+        self._session: Session | None = None
+        self._asr_thread = None
+        self._partial_slot = None          # (session, texto) mais recente a traduzir provisoriamente
+        self._partial_lock = threading.Lock()
+        threading.Thread(target=self._translate_loop, daemon=True).start()
+
+    # ------------------------------------------------------------------ modelo
+    def _get_model(self):
+        key = (self.settings.model_size, self.settings.device)
+        with self._model_lock:
+            if self._model is None or self._model_key != key:
+                from faster_whisper import WhisperModel
+                if not models.is_downloaded(key[0]):
+                    models.download(key[0], lambda m, f: self.status.emit(m))
+                path = str(models.model_path(key[0]))
+                self.status.emit(f"Carregando modelo de transcrição '{key[0]}'…")
+                log.info("carregando modelo %s (%s)", path, key[1])
+                device = key[1]
+                compute = {"cpu": "int8", "mps": "float16"}.get(device, "default")
+                try:
+                    self._model = WhisperModel(path, device=device, compute_type=compute)
+                except Exception:
+                    if device != "cpu":
+                        log.exception("falha na GPU; usando CPU")
+                        self.status.emit("GPU indisponível, usando CPU…")
+                        self._model = WhisperModel(path, device="cpu", compute_type="int8")
+                    else:
+                        raise
+                self._model_key = key
+                self.status.emit("Modelo carregado.")
+            return self._model
+
+    def preload(self):
+        threading.Thread(target=self._safe_preload, daemon=True).start()
+
+    def _safe_preload(self):
+        try:
+            self._get_model()
+        except Exception as e:
+            self.error.emit(f"Não foi possível carregar o modelo: {e}")
+
+    # ------------------------------------------------------------------ controle
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    @property
+    def session(self) -> Session | None:
+        return self._session
+
+    def start(self, session: Session):
+        """Carrega o modelo (se preciso), abre a captura e começa a transcrever — tudo em segundo plano."""
+        if self._running:
+            return
+        self._session = session
+        self._running = True
+        self._audio_q = queue.Queue()
+        self.state_changed.emit(True)
+        self._asr_thread = threading.Thread(target=self._run, args=(session, self._audio_q), daemon=True)
+        self._asr_thread.start()
+
+    def _run(self, session: Session, q: queue.Queue):
+        try:
+            model = self._get_model()
+        except Exception as e:
+            log.exception("falha ao carregar o modelo")
+            self.error.emit(f"Não foi possível carregar o modelo de transcrição:\n{e}")
+            self._abort(session)
+            return
+        if not self._running:   # usuário parou enquanto o modelo carregava
+            self._abort(session)
+            return
+        self._warm_translator()
+        offset = session.start_recording()
+        try:
+            src = make_source(self.settings.audio_source)
+            log.info("iniciando captura: %s (%s)", src.name, self.settings.audio_source)
+            src.start(q.put, self._on_capture_error)
+            self._source = src
+        except Exception as e:
+            log.exception("falha ao iniciar captura")
+            self.error.emit(f"Erro ao iniciar captura de áudio:\n{e}")
+            self._abort(session)
+            return
+        self.status.emit(f"Ouvindo: {src.name} — toque um áudio em japonês.")
+        self._asr_loop(model, session, offset, q)
+
+    def _warm_translator(self):
+        """Carrega o tradutor já no início, para a primeira frase não esperar."""
+        def run():
+            for lang in self.settings.live_translation_langs():
+                if self.translator.is_available(lang):
+                    try:
+                        self.translator.translate("はい。", lang)
+                    except Exception:
+                        log.exception("pré-carregar tradutor")
+                    break
+        threading.Thread(target=run, daemon=True).start()
+
+    def _abort(self, session: Session):
+        self._running = False
+        session.stop_recording()
+        if self._session is session:
+            self._session = None
+        self.state_changed.emit(False)
+
+    def stop(self):
+        if not self._running:
+            return
+        log.info("parando")
+        self._running = False
+        src, self._source = self._source, None
+        if src:
+            src.stop()
+        self._audio_q.put(None)  # finaliza o trecho pendente e encerra a thread
+        self.state_changed.emit(False)
+        self.status.emit("Parado.")
+
+    def _on_capture_error(self, msg: str):
+        log.error("erro de captura: %s", msg)
+        self.error.emit(msg)
+        if self._running:
+            self.stop()
+
+    # ------------------------------------------------------------------ ASR
+    def _asr_loop(self, model, session: Session, offset: float, q: queue.Queue):
+        buf = np.zeros(0, dtype=np.float32)
+        buf_start = offset          # tempo (s) na gravação onde `buf` começa
+        timeline = offset           # tempo atual da gravação
+        had_speech = False
+        silence = 0.0
+        last_partial = 0.0
+        pending = np.zeros(0, dtype=np.float32)
+        last_stats = 0.0
+        prompt = ""
+        started = time.monotonic()
+        received = 0.0          # segundos de áudio recebidos
+        loud_total = 0.0        # segundos com som
+        peak = 0.0
+        warned = None
+        last_early = 0.0
+
+        def commit(segs):
+            nonlocal prompt
+            for seg in segs:
+                seg = session.add_segment(seg)
+                prompt = seg["text"][-60:]
+                self.segment_added.emit(session.id, seg)
+                self._tr_q.put((session, seg))
+
+        def finalize(keep_tail=False):
+            """Transcreve o buffer. Com keep_tail, confirma só as frases completas e mantém a última
+            (que pode continuar) no buffer — assim o texto aparece sem esperar uma pausa."""
+            nonlocal buf, buf_start, had_speech, silence
+            segs = self._transcribe_final(model, buf, buf_start, prompt) if (
+                had_speech and len(buf) > SAMPLE_RATE * 0.3) else []
+            if keep_tail and len(segs) >= 2:
+                commit(segs[:-1])
+                cut = int((segs[-1]["start"] - 0.2 - buf_start) * SAMPLE_RATE)
+                cut = max(0, min(cut, len(buf)))
+                buf = buf[cut:]
+                buf_start += cut / SAMPLE_RATE
+                return
+            if keep_tail and len(buf) < SAMPLE_RATE * MAX_SEGMENT_S:
+                return  # uma frase só, ainda em andamento
+            commit(segs)
+            self._set_partial(session, "", [])
+            buf = np.zeros(0, dtype=np.float32)
+            buf_start = timeline
+            had_speech = False
+            silence = 0.0
+
+        while True:
+            try:
+                item = q.get(timeout=1.0)
+            except queue.Empty:
+                item = np.zeros(0, dtype=np.float32)
+            if item is None:
+                finalize()
+                break
+            received += len(item) / SAMPLE_RATE
+            pending = np.concatenate([pending, item])
+            # processa em blocos de 100 ms
+            while len(pending) >= SAMPLE_RATE // 10:
+                chunk, pending = pending[:SAMPLE_RATE // 10], pending[SAMPLE_RATE // 10:]
+                rms = float(np.sqrt(np.mean(chunk * chunk)))
+                peak = max(peak, rms)
+                loud = rms > SOUND_RMS
+                dt = len(chunk) / SAMPLE_RATE
+                if loud:
+                    loud_total += dt
+                    silence = 0.0
+                    had_speech = True
+                else:
+                    silence += dt
+                # grava, descartando silêncios longos (o buffer sempre termina em `timeline`)
+                if not (loud or silence <= KEEP_SILENCE_S):
+                    continue
+                timeline = session.append_audio(chunk)
+                buf = np.concatenate([buf, chunk])
+                if not had_speech:
+                    buf = buf[-int(SAMPLE_RATE * 0.3):]
+                buf_start = timeline - len(buf) / SAMPLE_RATE
+                if had_speech and silence >= END_SILENCE_S:
+                    finalize()
+                elif had_speech and len(buf) >= SAMPLE_RATE * MAX_SEGMENT_S:
+                    finalize(keep_tail=True)
+
+            now = time.monotonic()
+            if now - last_stats > 0.2:
+                last_stats = now
+                self.stats.emit(session.id, session.duration, session.words)
+                self.level.emit(min(1.0, peak * 4))
+                peak = 0.0
+                # diagnóstico: avisa se nada chega ou se só chega silêncio
+                elapsed = now - started
+                if elapsed > 4 and received < 0.5 and warned != "none":
+                    warned = "none"
+                    log.warning("nenhum áudio recebido em %.0fs", elapsed)
+                    self.status.emit("⚠ Nenhum áudio está chegando da captura. Verifique a permissão de "
+                                     "gravação de tela/áudio do sistema (veja o log).")
+                elif elapsed > 8 and received > 2 and loud_total < 0.2 and warned != "silent":
+                    warned = "silent"
+                    log.warning("recebendo %.1fs de áudio, mas só silêncio", received)
+                    self.status.emit("⚠ Recebendo áudio, mas só silêncio. O som está tocando? "
+                                     "(No Mac, sem a permissão o áudio chega mudo.)")
+                elif loud_total >= 0.2 and warned in ("none", "silent"):
+                    warned = "ok"
+                    self.status.emit("Ouvindo — áudio chegando.")
+            # texto provisório enquanto a frase não termina
+            if (self.settings.show_partial and had_speech and len(buf) > SAMPLE_RATE * 0.8
+                    and now - last_partial > PARTIAL_EVERY_S and q.qsize() < 5):
+                last_partial = now
+                try:
+                    text = self._transcribe_partial(model, buf, prompt)
+                    # já há uma frase completa seguida de mais fala? confirma sem esperar a pausa
+                    if (len(buf) > SAMPLE_RATE * EARLY_COMMIT_S and now - last_early > 1.5
+                            and re.search(r"[。！？!?].+", text)):
+                        last_early = now
+                        finalize(keep_tail=True)
+                        text = self._transcribe_partial(model, buf, prompt) if had_speech else ""
+                    self._set_partial(session, text, self._analyze_partial(text))
+                except Exception:
+                    log.exception("parcial")
+
+        session.stop_recording()
+        self.stats.emit(session.id, session.duration, session.words)
+        if self._session is session:
+            self._session = None
+
+    def _analyze_partial(self, text: str) -> list:
+        if not text:
+            return []
+        tokens = japanese.analyze(text)
+        try:
+            japanese.kanjify(tokens, self.dictionary)
+        except Exception:
+            pass
+        return tokens
+
+    def _set_partial(self, session: Session, text: str, tokens: list):
+        self.partial.emit(session.id, text, tokens)
+        with self._partial_lock:
+            self._partial_slot = (session, text) if text else None
+
+    @staticmethod
+    def _bad_text(text: str) -> bool:
+        t = text.strip()
+        if not t:
+            return True
+        if any(h in t for h in HALLUCINATIONS) and len(t) < 30:
+            return True
+        if re.search(r"(.{1,6})\1{5,}", t):  # repetição em loop
+            return True
+        return False
+
+    def _transcribe_partial(self, model, audio, prompt) -> str:
+        segs, _ = model.transcribe(audio, language="ja", beam_size=1, without_timestamps=True,
+                                   condition_on_previous_text=False, vad_filter=False,
+                                   initial_prompt=PROMPT_PREFIX + prompt)
+        text = "".join(s.text for s in segs).strip()
+        return "" if self._bad_text(text) else text
+
+    def _transcribe_final(self, model, audio, start, prompt) -> list[dict]:
+        try:
+            segs, _ = model.transcribe(
+                audio, language="ja", beam_size=max(1, int(self.settings.beam_size)),
+                word_timestamps=True, condition_on_previous_text=False, vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 300}, initial_prompt=PROMPT_PREFIX + prompt,
+                no_speech_threshold=0.6,
+            )
+            words = []
+            breaks = set()     # fins de segmento do Whisper = fins de frase prováveis
+            for s in segs:
+                if s.no_speech_prob > 0.8 and s.avg_logprob < -1.0:
+                    continue
+                for w in (s.words or []):
+                    words.append((w.word, start + w.start, start + w.end))
+                if words:
+                    breaks.add(len(words) - 1)
+        except Exception:
+            log.exception("falha na transcrição")
+            return []
+        text_raw = "".join(w[0] for w in words)
+        log.info("transcrito [%.1f–%.1fs]: %s", start, start + len(audio) / SAMPLE_RATE, text_raw)
+        if self._bad_text(text_raw):
+            return []
+        char_times = []
+        break_chars = set()
+        for wi, (w, a, b) in enumerate(words):
+            for _ in w:
+                char_times.append((a, b))
+            if wi in breaks:
+                break_chars.add(len(char_times) - 1)
+        # remove espaços nas bordas mantendo o alinhamento
+        lead = len(text_raw) - len(text_raw.lstrip())
+        text = text_raw.strip()
+        char_times = char_times[lead:lead + len(text)]
+        break_chars = {c - lead for c in break_chars}
+        tokens = japanese.analyze(text, char_times)
+        # marca tokens que terminam num fim de segmento do Whisper (antes de mudar a escrita)
+        pos = 0
+        for t in tokens:
+            pos += len(t.get("o", t["s"]))
+            if pos - 1 in break_chars:
+                t["_br"] = True
+        try:
+            japanese.kanjify(tokens, self.dictionary)   # けさ → 今朝 (melhora leitura e tradução)
+        except Exception:
+            log.exception("kanjify")
+        # divide em frases (。！？) para facilitar a leitura e a tradução
+        groups, cur = [], []
+        for n, t in enumerate(tokens):
+            cur.append(t)
+            nxt = tokens[n + 1] if n + 1 < len(tokens) else None
+            brk = t.pop("_br", False) and not (nxt and nxt.get("p") in japanese.PUNCT_POS)
+            if t["s"] in SENTENCE_END or brk:
+                groups.append(cur)
+                cur = []
+        if cur:
+            if groups and all(t.get("p") in japanese.PUNCT_POS for t in cur):
+                groups[-1].extend(cur)
+            else:
+                groups.append(cur)
+        out = []
+        for g in groups:
+            times = [(t["t0"], t["t1"]) for t in g if "t0" in t]
+            if not times:
+                continue
+            out.append({
+                "start": times[0][0],
+                "end": times[-1][1],
+                "text": "".join(t["s"] for t in g),
+                "tokens": g,
+                "translations": {},
+            })
+        return out
+
+    # ------------------------------------------------------------------ tradução
+    def _translate_loop(self):
+        """Traduz frases confirmadas (em lote, por prioridade) e, quando ocioso, a frase provisória."""
+        last_partial = None
+        while True:
+            try:
+                first = self._tr_q.get(timeout=0.15)
+            except queue.Empty:
+                first = None
+            if first is not None:
+                items = [first]
+                while not self._tr_q.empty():
+                    items.append(self._tr_q.get_nowait())
+                for lang in self.settings.live_translation_langs():
+                    if not self.translator.is_available(lang):
+                        continue
+                    try:
+                        t0 = time.monotonic()
+                        outs = self.translator.translate_batch([seg["text"] for _, seg in items], lang)
+                        log.info("traduzido %d frase(s) → %s em %.2fs", len(items), lang, time.monotonic() - t0)
+                    except Exception:
+                        log.exception("tradução")
+                        continue
+                    for (session, seg), out in zip(items, outs):
+                        session.update_segment(seg["id"], {"translations": {lang: out}})
+                        self.segment_updated.emit(session.id, seg)
+                continue
+            # ocioso: tradução provisória da frase em andamento
+            with self._partial_lock:
+                slot = self._partial_slot
+            if slot and slot[1] != last_partial:
+                langs = [l for l in self.settings.live_translation_langs() if self.translator.is_available(l)]
+                if langs:
+                    session, text = slot
+                    try:
+                        out = self.translator.translate_batch([text], langs[0])[0]
+                        self.partial_translation.emit(session.id, text, langs[0], out)
+                    except Exception:
+                        log.exception("tradução provisória")
+                last_partial = slot[1]
+
+    def translate_segments(self, session: Session, lang: str, segs: list[dict]):
+        """Traduz sob demanda segmentos antigos (ao reler uma sessão em outro idioma)."""
+        def run():
+            for seg in segs:
+                if lang in seg.get("translations", {}):
+                    continue
+                try:
+                    cache = dict(seg.get("translations", {}))
+                    t = self.translator.translate(seg["text"], lang, cache)
+                    session.update_segment(seg["id"], {"translations": {lang: t}})
+                    self.segment_updated.emit(session.id, seg)
+                except Exception:
+                    traceback.print_exc()
+                    return
+        threading.Thread(target=run, daemon=True).start()
+
+    # ------------------------------------------------------------------ reprocessar
+    def reprocess_session(self, session: Session):
+        """Refaz a análise (palavras, kana→kanji, romaji) dos segmentos de uma sessão e apaga as
+        traduções para que sejam refeitas com o tradutor atual. Usa os tempos já salvos."""
+        def run():
+            try:
+                words = 0
+                for seg in list(session.segments):
+                    old = seg.get("tokens", [])
+                    text = "".join(t.get("o", t["s"]) for t in old) or seg.get("text", "")
+                    char_times = []
+                    for t in old:
+                        for _ in t.get("o", t["s"]):
+                            char_times.append((t.get("t0", seg["start"]), t.get("t1", seg["end"])))
+                    tokens = japanese.analyze(text, char_times if len(char_times) == len(text) else None)
+                    japanese.kanjify(tokens, self.dictionary)
+                    new_text = "".join(t["s"] for t in tokens)
+                    session.update_segment(seg["id"], {"tokens": tokens, "text": new_text, "translations": {}},
+                                           replace=True)
+                    words += japanese.count_words(tokens)
+                session.meta["words"] = words
+                session.compact()
+                session.rename(session.name)  # salva meta
+                self.status.emit("Sessão reprocessada.")
+            except Exception:
+                log.exception("reprocessar")
+                self.error.emit("Falha ao reprocessar a sessão (veja o log).")
+            self.reprocessed.emit(session.id)
+        threading.Thread(target=run, daemon=True).start()
