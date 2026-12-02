@@ -19,12 +19,20 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication
 
     from . import APP_NAME
+    from .config import Settings
+    from .i18n import set_language
+
+    settings = Settings.load()
+    set_language(settings.ui_language)          # antes de criar qualquer texto da interface
+
+    from .ui import theme
     from .ui.main_window import MainWindow
 
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("JapaneseTranscriber")
     app.setQuitOnLastWindowClosed(True)
+    theme.apply(app, settings.ui_theme)
     win = MainWindow()
     win.show()
     return app.exec()

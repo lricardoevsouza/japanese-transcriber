@@ -39,6 +39,10 @@ class Settings:
     overlay_opacity: float = 0.78
     overlay_geometry: list = field(default_factory=list)
 
+    # Interface
+    ui_language: str = "pt"               # pt | en
+    ui_theme: str = "system"              # system | light | dark
+
     # Janela
     window_geometry: str = ""
     transcript_font: int = 16
@@ -77,6 +81,7 @@ class Settings:
             tmp.replace(p)
 
 
+# (chave, descrição) — a descrição passa por i18n.t() na interface
 WHISPER_MODELS = [
     ("tiny", "Tiny — muito rápido, menos preciso (~75 MB)"),
     ("base", "Base — rápido (~145 MB)"),

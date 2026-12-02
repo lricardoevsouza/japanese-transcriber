@@ -9,6 +9,8 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFrame, QPushButton, QTextBrowser, QVBoxLayout
 
 from ..dictionary import Dictionary
+from ..i18n import t as _t
+from . import theme
 from ..japanese import KANJI_RE, PUNCT_POS, has_kanji, kata_to_hira
 from ..translation import Translator, lang_name
 from .tasks import run_task
@@ -54,7 +56,7 @@ def _tidy(src: str, out: str) -> str:
     lower = src[:1].islower()
     infinitive = src.startswith("to ")   # "to return" → "voltar", não "para voltar"
     for part in out.replace("；", ";").split(";"):
-        t = part.strip().rstrip("。.").strip()
+        t = part.strip().rstrip("。.").strip().lstrip("-–— ").strip()
         if infinitive:
             t = re.sub(r"^(para|pour|um zu) ", "", t, flags=re.I)
         if not t:
@@ -76,13 +78,15 @@ class WordPopup(QFrame):
 
     def __init__(self, parent=None):
         super().__init__(parent, Qt.Popup)
-        self.setFrameShape(QFrame.StyledPanel)
+        self.setObjectName("wordPopup")
+        self.setAttribute(Qt.WA_TranslucentBackground, False)
         self.view = QTextBrowser(self)
         self.view.setOpenExternalLinks(True)
-        self.btn = QPushButton("Baixar dicionário (≈25 MB)", self)
+        self.btn = QPushButton(_t("Baixar dicionário (≈25 MB)"), self)
+        self.btn.setObjectName("primary")
         self.btn.clicked.connect(lambda: (self.hide(), self.downloadRequested.emit()))
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setContentsMargins(10, 10, 10, 10)
         lay.addWidget(self.view)
         lay.addWidget(self.btn)
         self.resize(460, 400)
@@ -130,6 +134,13 @@ class WordPopup(QFrame):
                  data["reading"], kata_to_hira(head.get("k", ""))]
         entries = dictionary.lookup(*[c for c in cands if c], pos1=head.get("p", ""),
                                     kanji_form=kanji_form or (surface if has_kanji(surface) else ""), limit=4)
+        # mostra só a palavra reconhecida (não homônimos como 京 para きょう)
+        forms = {f for f in (surface, original, head.get("l"), kanji_form, head["s"], head.get("o")) if f}
+        if any(has_kanji(f) for f in forms):
+            exact = [e for e in entries if forms & set(e["k"])]
+        else:
+            exact = [e for e in entries if not e["k"] and forms & set(e["r"])]
+        entries = (exact or entries)[:1] if not exact else exact[:2]
         data["entries"] = entries
         # forma com kanji sugerida para palavras escritas só em kana
         if entries and not has_kanji(surface) and entries[0]["k"]:
@@ -168,33 +179,37 @@ class WordPopup(QFrame):
                 return jm_pos_pt(p, d["tags"])
             return T(_clean_tag(d["tags"].get(p, p)))
 
+        tk = theme.current()
+        mute = f"color:{tk.muted}"
         h = [f"<div style='font-size:26px'><b>{escape(d['surface'])}</b>"]
         if d["reading"] and d["reading"] != d["surface"]:
-            h.append(f" <span style='font-size:17px; color:#3d8fdc'>【{escape(d['reading'])}】</span>")
+            h.append(f" <span style='font-size:17px; color:{tk.kana}'>【{escape(d['reading'])}】</span>")
         h.append("</div>")
         head = d["head"]
         sub = [escape(d["romaji"])] if d["romaji"] else []
         lemma = head.get("l")
         same = {d["surface"], head["s"], head.get("o"), d["original"]}
         if lemma and (lemma not in same or len(d["parts"]) > 1):
-            sub.append(f"forma de dicionário: <b>{escape(lemma)}</b>")
-        sub.append(UNIDIC_PT.get(head.get("p", ""), head.get("p", "")))
-        h.append(f"<div style='color:gray'>{' · '.join(s for s in sub if s)}</div>")
+            sub.append(_t("forma de dicionário") + f": <b>{escape(lemma)}</b>")
+        sub.append(_t(UNIDIC_PT.get(head.get("p", ""), head.get("p", ""))))
+        h.append(f"<div style='{mute}'>{' · '.join(s for s in sub if s)}</div>")
         if d.get("kanji_hint"):
-            h.append(f"<div style='margin-top:4px'>Com kanji: <b style='font-size:18px'>{escape(d['kanji_hint'])}</b></div>")
+            h.append(f"<div style='margin-top:4px'>{_t('Com kanji')}: "
+                     f"<b style='font-size:18px'>{escape(d['kanji_hint'])}</b></div>")
         if d["original"]:
-            h.append(f"<div style='color:gray; font-size:11px'>transcrito em kana como {escape(d['original'])}</div>")
+            h.append(f"<div style='{mute}; font-size:11px'>{_t('transcrito em kana como')} "
+                     f"{escape(d['original'])}</div>")
         if len(d["parts"]) > 1:
             parts = []
             for t in d["parts"]:
                 extra = f" ({escape(t['l'])})" if t.get("l") and t["l"] != t["s"] else ""
-                parts.append(f"{escape(t['s'])}{extra} <span style='color:gray; font-size:11px'>"
-                             f"{UNIDIC_PT.get(t.get('p', ''), '')}</span>")
+                parts.append(f"{escape(t['s'])}{extra} <span style='{mute}; font-size:11px'>"
+                             f"{_t(UNIDIC_PT.get(t.get('p', ''), ''))}</span>")
             h.append("<div style='margin-top:4px'>" + " + ".join(parts) + "</div>")
 
         if not d["installed"]:
-            h.append("<hr><p>O dicionário offline ainda não foi baixado. "
-                     "Clique no botão abaixo para baixá-lo (uma única vez).</p>")
+            h.append("<hr><p>" + _t("O dicionário offline ainda não foi baixado. "
+                                    "Clique no botão abaixo para baixá-lo (uma única vez).") + "</p>")
             return "".join(h)
 
         entries = d["entries"]
@@ -202,24 +217,26 @@ class WordPopup(QFrame):
             summary = glosses(entries[0]["s"][0].get("g", []))
             h.append(f"<div style='margin-top:6px; font-size:16px'>≈ <i>{escape(summary)}</i></div>")
         if translating:
-            h.append(f"<div style='color:gray; font-size:11px'>traduzindo para {escape(lang_name(lang))}…</div>")
+            h.append(f"<div style='{mute}; font-size:11px'>"
+                     + escape(_t("traduzindo para {lang}…", lang=lang_name(lang))) + "</div>")
         elif lang != "en" and tr is None:
-            h.append(f"<div style='color:gray; font-size:11px'>significados em inglês — instale a tradução "
-                     f"para {escape(lang_name(lang))} para vê-los traduzidos</div>")
+            h.append(f"<div style='{mute}; font-size:11px'>"
+                     + escape(_t("significados em inglês — instale o tradutor para vê-los em {lang}",
+                                 lang=lang_name(lang))) + "</div>")
         if not entries:
-            h.append("<hr><p style='color:gray'>Nenhuma entrada encontrada no dicionário.</p>")
+            h.append(f"<hr><p style='{mute}'>" + _t("Nenhuma entrada encontrada no dicionário.") + "</p>")
         for e in entries:
             h.append("<hr>")
             title = "、".join(e["k"][:3]) or "、".join(e["r"][:3])
             rd = "、".join(e["r"][:3]) if e["k"] else ""
             h.append(f"<div style='font-size:17px'><b>{escape(title)}</b>"
-                     + (f" <span style='color:#3d8fdc'>{escape(rd)}</span>" if rd else "") + "</div><ol>")
+                     + (f" <span style='color:{tk.kana}'>{escape(rd)}</span>" if rd else "") + "</div><ol>")
             for s in e["s"][:5]:
                 pos = ", ".join(dict.fromkeys(pos_label(p) for p in s.get("p", [])))
                 orig = "; ".join(s.get("g", []))
-                h.append("<li>" + (f"<span style='color:gray; font-size:11px'>{escape(pos)}</span><br>" if pos else "")
+                h.append("<li>" + (f"<span style='{mute}; font-size:11px'>{escape(pos)}</span><br>" if pos else "")
                          + escape(glosses(s.get("g", [])))
-                         + (f"<br><span style='color:gray; font-size:11px'>{escape(orig)}</span>"
+                         + (f"<br><span style='{mute}; font-size:11px'>{escape(orig)}</span>"
                             if tr and lang != "en" else "")
                          + "</li>")
             h.append("</ol>")
@@ -228,18 +245,18 @@ class WordPopup(QFrame):
             for ch, k in d["kanji"]:
                 info = []
                 if k.get("sc"):
-                    info.append(f"{k['sc']} traços")
+                    info.append(_t("{n} traços", n=k["sc"]))
                 if k.get("j"):
                     info.append(f"JLPT N{k['j']}")
                 if k.get("g"):
-                    info.append(f"série {k['g']}")
+                    info.append(_t("série {n}", n=k["g"]))
                 meaning = glosses(k.get("m", [])[:6]).replace("; ", ", ")
                 rows.append(
                     f"<tr><td style='font-size:34px; padding-right:10px' valign='top'>{ch}</td><td>"
                     f"<b>{escape(meaning)}</b><br>"
-                    f"<span style='color:#c0392b'>on:</span> {escape('、'.join(k.get('on', [])))}<br>"
-                    f"<span style='color:#27ae60'>kun:</span> {escape('、'.join(k.get('kun', [])))}<br>"
-                    f"<span style='color:gray; font-size:11px'>{' · '.join(info)}</span></td></tr>")
+                    f"<span style='color:{tk.red}'>on:</span> {escape('、'.join(k.get('on', [])))}<br>"
+                    f"<span style='color:{tk.green}'>kun:</span> {escape('、'.join(k.get('kun', [])))}<br>"
+                    f"<span style='{mute}; font-size:11px'>{' · '.join(info)}</span></td></tr>")
             h.append("<hr><div><b>Kanji</b></div><table>" + "".join(rows) + "</table>")
         return "".join(h)
 

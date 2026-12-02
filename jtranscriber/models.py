@@ -8,6 +8,7 @@ from typing import Callable
 import requests
 
 from .paths import models_dir
+from .i18n import t
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ def is_downloaded(size: str) -> bool:
 
 def download(size: str, progress: Callable[[str, float], None] | None = None) -> Path:
     dest = model_path(size)
-    download_repo(repo_for(size), dest, f"modelo de transcrição '{size}'", progress)
+    download_repo(repo_for(size), dest, t("modelo de transcrição '{name}'", name=size), progress)
     return dest
 
 
@@ -70,7 +71,8 @@ def download_repo(repo: str, dest: Path, label: str, progress: Callable[[str, fl
                     got += len(chunk)
                     if progress:
                         frac = min(1.0, (done_before + got) / total)
-                        progress(f"Baixando {label} — {frac * total / 1e6:.0f} de {total / 1e6:.0f} MB", frac)
+                        progress(t("Baixando {label} — {done:.0f} de {total:.0f} MB", label=label, done=frac * total / 1e6,
+                                   total=total / 1e6), frac)
         part.replace(target)
         done_before += sizes[f]
     (dest / ".complete").write_text("ok")

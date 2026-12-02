@@ -21,6 +21,7 @@ from .config import Settings
 from . import models
 from .sessions import Session
 from .translation import Translator
+from .i18n import t
 
 log = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ class Engine(QObject):
                 if not models.is_downloaded(key[0]):
                     models.download(key[0], lambda m, f: self.status.emit(m))
                 path = str(models.model_path(key[0]))
-                self.status.emit(f"Carregando modelo de transcrição '{key[0]}'…")
+                self.status.emit(t("Carregando modelo de transcrição '{name}'…", name=key[0]))
                 log.info("carregando modelo %s (%s)", path, key[1])
                 device = key[1]
                 compute = {"cpu": "int8", "mps": "float16"}.get(device, "default")
@@ -91,12 +92,12 @@ class Engine(QObject):
                 except Exception:
                     if device != "cpu":
                         log.exception("falha na GPU; usando CPU")
-                        self.status.emit("GPU indisponível, usando CPU…")
+                        self.status.emit(t("GPU indisponível, usando CPU…"))
                         self._model = WhisperModel(path, device="cpu", compute_type="int8")
                     else:
                         raise
                 self._model_key = key
-                self.status.emit("Modelo carregado.")
+                self.status.emit(t("Modelo carregado."))
             return self._model
 
     def preload(self):
@@ -106,7 +107,7 @@ class Engine(QObject):
         try:
             self._get_model()
         except Exception as e:
-            self.error.emit(f"Não foi possível carregar o modelo: {e}")
+            self.error.emit(t("Não foi possível carregar o modelo de transcrição:\n{msg}", msg=e))
 
     # ------------------------------------------------------------------ controle
     @property
@@ -133,7 +134,7 @@ class Engine(QObject):
             model = self._get_model()
         except Exception as e:
             log.exception("falha ao carregar o modelo")
-            self.error.emit(f"Não foi possível carregar o modelo de transcrição:\n{e}")
+            self.error.emit(t("Não foi possível carregar o modelo de transcrição:\n{msg}", msg=e))
             self._abort(session)
             return
         if not self._running:   # usuário parou enquanto o modelo carregava
@@ -148,10 +149,10 @@ class Engine(QObject):
             self._source = src
         except Exception as e:
             log.exception("falha ao iniciar captura")
-            self.error.emit(f"Erro ao iniciar captura de áudio:\n{e}")
+            self.error.emit(t("Erro ao iniciar captura de áudio:\n{msg}", msg=e))
             self._abort(session)
             return
-        self.status.emit(f"Ouvindo: {src.name} — toque um áudio em japonês.")
+        self.status.emit(t("Ouvindo: {src} — toque um áudio em japonês.", src=t(src.name)))
         self._asr_loop(model, session, offset, q)
 
     def _warm_translator(self):
@@ -183,7 +184,7 @@ class Engine(QObject):
             src.stop()
         self._audio_q.put(None)  # finaliza o trecho pendente e encerra a thread
         self.state_changed.emit(False)
-        self.status.emit("Parado.")
+        self.status.emit(t("Parado."))
 
     def _on_capture_error(self, msg: str):
         log.error("erro de captura: %s", msg)
@@ -279,23 +280,23 @@ class Engine(QObject):
             if now - last_stats > 0.2:
                 last_stats = now
                 self.stats.emit(session.id, session.duration, session.words)
-                self.level.emit(min(1.0, peak * 4))
+                self.level.emit(min(1.0, peak * 4) if self._running else 0.0)
                 peak = 0.0
                 # diagnóstico: avisa se nada chega ou se só chega silêncio
                 elapsed = now - started
                 if elapsed > 4 and received < 0.5 and warned != "none":
                     warned = "none"
                     log.warning("nenhum áudio recebido em %.0fs", elapsed)
-                    self.status.emit("⚠ Nenhum áudio está chegando da captura. Verifique a permissão de "
-                                     "gravação de tela/áudio do sistema (veja o log).")
+                    self.status.emit(t("⚠ Nenhum áudio está chegando da captura. Verifique a permissão de "
+                                       "gravação de tela/áudio do sistema (veja o log)."))
                 elif elapsed > 8 and received > 2 and loud_total < 0.2 and warned != "silent":
                     warned = "silent"
                     log.warning("recebendo %.1fs de áudio, mas só silêncio", received)
-                    self.status.emit("⚠ Recebendo áudio, mas só silêncio. O som está tocando? "
-                                     "(No Mac, sem a permissão o áudio chega mudo.)")
+                    self.status.emit(t("⚠ Recebendo áudio, mas só silêncio. O som está tocando? "
+                                       "(No Mac, sem a permissão o áudio chega mudo.)"))
                 elif loud_total >= 0.2 and warned in ("none", "silent"):
                     warned = "ok"
-                    self.status.emit("Ouvindo — áudio chegando.")
+                    self.status.emit(t("Ouvindo — áudio chegando."))
             # texto provisório enquanto a frase não termina
             if (self.settings.show_partial and had_speech and len(buf) > SAMPLE_RATE * 0.8
                     and now - last_partial > PARTIAL_EVERY_S and q.qsize() < 5):
@@ -313,6 +314,7 @@ class Engine(QObject):
                     log.exception("parcial")
 
         session.stop_recording()
+        self.level.emit(0.0)        # medidor volta a zero ao terminar
         self.stats.emit(session.id, session.duration, session.words)
         if self._session is session:
             self._session = None
@@ -491,23 +493,23 @@ class Engine(QObject):
                 words = 0
                 for seg in list(session.segments):
                     old = seg.get("tokens", [])
-                    text = "".join(t.get("o", t["s"]) for t in old) or seg.get("text", "")
+                    text = "".join(tk.get("o", tk["s"]) for tk in old) or seg.get("text", "")
                     char_times = []
-                    for t in old:
-                        for _ in t.get("o", t["s"]):
-                            char_times.append((t.get("t0", seg["start"]), t.get("t1", seg["end"])))
+                    for tk in old:
+                        for _ in tk.get("o", tk["s"]):
+                            char_times.append((tk.get("t0", seg["start"]), tk.get("t1", seg["end"])))
                     tokens = japanese.analyze(text, char_times if len(char_times) == len(text) else None)
                     japanese.kanjify(tokens, self.dictionary)
-                    new_text = "".join(t["s"] for t in tokens)
+                    new_text = "".join(tk["s"] for tk in tokens)
                     session.update_segment(seg["id"], {"tokens": tokens, "text": new_text, "translations": {}},
                                            replace=True)
                     words += japanese.count_words(tokens)
                 session.meta["words"] = words
                 session.compact()
                 session.rename(session.name)  # salva meta
-                self.status.emit("Sessão reprocessada.")
+                self.status.emit(t("Sessão reprocessada."))
             except Exception:
                 log.exception("reprocessar")
-                self.error.emit("Falha ao reprocessar a sessão (veja o log).")
+                self.error.emit(t("Falha ao reprocessar a sessão (veja o log)."))
             self.reprocessed.emit(session.id)
         threading.Thread(target=run, daemon=True).start()

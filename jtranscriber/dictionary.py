@@ -11,6 +11,7 @@ from typing import Callable
 import requests
 
 from .paths import dict_dir
+from .i18n import t
 
 RELEASE_API = "https://api.github.com/repos/scriptin/jmdict-simplified/releases/latest"
 DB_VERSION = 1
@@ -51,7 +52,7 @@ class Dictionary:
             if progress:
                 progress(msg, f)
 
-        prog("Consultando versão do dicionário", 0)
+        prog(t("Consultando versão do dicionário"), 0)
         rel = requests.get(RELEASE_API, timeout=30, headers={"Accept": "application/vnd.github+json"}).json()
         assets = rel.get("assets", [])
 
@@ -77,10 +78,10 @@ class Dictionary:
                 name = next(n for n in z.namelist() if n.endswith(".json"))
                 return json.loads(z.read(name).decode("utf-8"))
 
-        jm = download(jm_url, "Baixando dicionário de palavras (JMdict)")
-        kd = download(kd_url, "Baixando dicionário de kanji (KANJIDIC2)")
+        jm = download(jm_url, t("Baixando dicionário de palavras (JMdict)"))
+        kd = download(kd_url, t("Baixando dicionário de kanji (KANJIDIC2)"))
 
-        prog("Criando índice do dicionário", 0.0)
+        prog(t("Criando índice do dicionário"), 0.0)
         tmp = self.path.with_suffix(".tmp")
         if tmp.exists():
             tmp.unlink()
@@ -114,7 +115,7 @@ class Dictionary:
             db.executemany("INSERT INTO keys VALUES(?,?,1)", [(k, eid) for k in kanji])
             db.executemany("INSERT INTO keys VALUES(?,?,0)", [(k, eid) for k in kana])
             if i % 5000 == 0:
-                prog("Criando índice do dicionário", i / n * 0.9)
+                prog(t("Criando índice do dicionário"), i / n * 0.9)
         for c in kd.get("characters", []):
             rm = c.get("readingMeaning") or {}
             on, kun, mean = [], [], []
@@ -140,7 +141,7 @@ class Dictionary:
             conn.close()
             self._local.conn = None
         tmp.replace(self.path)
-        prog("Dicionário instalado", 1.0)
+        prog(t("Dicionário instalado"), 1.0)
 
     # ------------------------------------------------------------ consulta
     def tags(self) -> dict:

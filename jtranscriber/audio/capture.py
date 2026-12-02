@@ -14,6 +14,7 @@ import numpy as np
 
 from . import SAMPLE_RATE
 from ..paths import resource_path
+from ..i18n import t as tr
 
 Callback = Callable[[np.ndarray], None]
 log = logging.getLogger(__name__)
@@ -63,10 +64,9 @@ class MacSystemAudio(AudioSource):
         for p in (resource_path("bin", "jt_audiocap"), resource_path("native", "macos", "jt_audiocap")):
             if p.exists():
                 return str(p)
-        raise CaptureError(
-            "Ajudante de captura (jt_audiocap) não encontrado. Rode scripts/build_mac.sh "
-            "ou compile native/macos/jt_audiocap.swift."
-        )
+        raise CaptureError(tr(
+            "Ajudante de captura (jt_audiocap) não encontrado. Rode ./run.sh setup "
+            "ou compile native/macos/jt_audiocap.swift."))
 
     def start(self, cb, on_error):
         helper = self.helper_path()
@@ -99,14 +99,13 @@ class MacSystemAudio(AudioSource):
                 msg = line.decode("utf-8", "replace").strip()
                 log.info("jt_audiocap: %s", msg)
                 if msg.startswith("PERMISSION"):
-                    on_error(
+                    on_error(tr(
                         "Sem permissão para capturar o áudio do sistema.\n\n"
                         "Abra Ajustes do Sistema → Privacidade e Segurança → "
                         "Gravação de Tela e Áudio do Sistema, habilite o Japanese Transcriber "
-                        "e reinicie o app.\n\n" + msg
-                    )
+                        "e reinicie o app.") + "\n\n" + msg)
                 elif msg.startswith(("STOPPED", "START_FAILED", "NO_DISPLAY")) and self.proc is proc:
-                    on_error("Falha na captura de áudio do sistema: " + msg)
+                    on_error(tr("Falha na captura de áudio do sistema:") + " " + msg)
 
         for fn in (reader, err_reader):
             t = threading.Thread(target=fn, daemon=True)
@@ -139,13 +138,13 @@ class WindowsLoopback(AudioSource):
         try:
             import pyaudiowpatch as pyaudio
         except ImportError as e:
-            raise CaptureError("pyaudiowpatch não instalado") from e
+            raise CaptureError(tr("pyaudiowpatch não instalado")) from e
         pa = pyaudio.PyAudio()
         try:
             wasapi = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
         except OSError as e:
             pa.terminate()
-            raise CaptureError("WASAPI não disponível neste sistema.") from e
+            raise CaptureError(tr("WASAPI não disponível neste sistema.")) from e
         spk = pa.get_device_info_by_index(wasapi["defaultOutputDevice"])
         if not spk.get("isLoopbackDevice"):
             found = None
@@ -155,7 +154,7 @@ class WindowsLoopback(AudioSource):
                     break
             if found is None:
                 pa.terminate()
-                raise CaptureError("Dispositivo de loopback não encontrado para: " + spk["name"])
+                raise CaptureError(tr("Dispositivo de loopback não encontrado para:") + " " + spk["name"])
             spk = found
         channels = int(spk["maxInputChannels"]) or 2
         sr = int(spk["defaultSampleRate"])
@@ -205,7 +204,7 @@ class InputDevice(AudioSource):
                 idx = i
                 break
         if idx is None:
-            raise CaptureError(f"Dispositivo não encontrado: {self.device_name}")
+            raise CaptureError(tr("Dispositivo não encontrado:") + " " + self.device_name)
         info = sd.query_devices(idx)
         sr = int(info["default_samplerate"])
         ch = min(2, int(info["max_input_channels"]))
@@ -250,4 +249,4 @@ def make_source(spec: str) -> AudioSource:
         return MacSystemAudio()
     if sys.platform == "win32":
         return WindowsLoopback()
-    raise CaptureError("Captura do áudio do sistema não suportada neste SO; escolha um dispositivo de entrada.")
+    raise CaptureError(tr("Captura do áudio do sistema não suportada neste SO; escolha um dispositivo de entrada."))

@@ -29,8 +29,24 @@ LANG_NAMES = {
 }
 
 
+LANG_NAMES_EN = {
+    "en": "English", "pt": "Portuguese", "pb": "Portuguese", "es": "Spanish", "fr": "French",
+    "de": "German", "it": "Italian", "ko": "Korean", "zh": "Chinese", "zt": "Traditional Chinese",
+    "ru": "Russian", "nl": "Dutch", "pl": "Polish", "tr": "Turkish", "uk": "Ukrainian", "ar": "Arabic",
+    "id": "Indonesian", "vi": "Vietnamese", "th": "Thai", "hi": "Hindi", "sv": "Swedish", "fi": "Finnish",
+    "da": "Danish", "nb": "Norwegian", "cs": "Czech", "el": "Greek", "he": "Hebrew", "hu": "Hungarian",
+    "ro": "Romanian", "ca": "Catalan", "eo": "Esperanto", "fa": "Persian", "ga": "Irish", "gl": "Galician",
+    "ms": "Malay", "sk": "Slovak", "sl": "Slovenian", "tl": "Tagalog", "bg": "Bulgarian", "bn": "Bengali",
+    "az": "Azerbaijani", "et": "Estonian", "eu": "Basque", "lt": "Lithuanian", "lv": "Latvian",
+    "sq": "Albanian", "sw": "Swahili", "ur": "Urdu", "ky": "Kyrgyz", "ja": "Japanese",
+}
+
+
 def lang_name(code: str) -> str:
-    return LANG_NAMES.get(code, code)
+    """Nome do idioma no idioma da interface."""
+    from .i18n import language
+    names = LANG_NAMES_EN if language() == "en" else LANG_NAMES
+    return names.get(code, code)
 
 
 # ====================================================================== NLLB-200
@@ -65,8 +81,9 @@ class NLLB:
         return (p / ".complete").exists() and all((p / f).exists() for f in NLLB_FILES)
 
     def download(self, progress=None) -> None:
+        from .i18n import t
         from .models import download_repo
-        download_repo(NLLB_REPO, self.path(), "tradutor NLLB-200", progress, files=NLLB_FILES)
+        download_repo(NLLB_REPO, self.path(), t("tradutor NLLB-200"), progress, files=NLLB_FILES)
 
     def remove(self) -> None:
         with self._lock:
@@ -108,13 +125,33 @@ class NLLB:
 
 _SENT_JA = re.compile(r"[。！？!?]")
 _SENT_OUT = re.compile(r"(?<=[.!?…])\s+")
+# abreviações que terminam em ponto mas não encerram a frase (Sr. Miller, Dra. Tanaka, Mr. Smith…)
+_ABBREV = {
+    "sr", "sra", "srta", "dr", "dra", "prof", "profa", "sto", "sta", "mr", "mrs", "ms", "st", "jr", "vs",
+    "etc", "ex", "p", "pp", "nº", "no", "av", "eng", "mme", "mlle", "m", "hr", "fr", "frau", "sig", "sra.",
+}
+
+
+def _split_sentences(text: str) -> list[str]:
+    pieces = [p for p in _SENT_OUT.split(text) if p.strip()]
+    out: list[str] = []
+    for p in pieces:
+        if out:
+            last_word = out[-1].rstrip().split()[-1] if out[-1].split() else ""
+            word = last_word.rstrip(".").lower()
+            # junta de volta se o "fim de frase" era uma abreviação ou uma inicial (J. Smith)
+            if last_word.endswith(".") and (word in _ABBREV or len(word) == 1):
+                out[-1] = f"{out[-1]} {p}"
+                continue
+        out.append(p)
+    return out
 
 
 def _trim_extra(src: str, out: str) -> str:
     """Remove frases inventadas: a tradução não deve ter mais frases que o original."""
     n_src = max(1, len(_SENT_JA.findall(src.rstrip("。！？!?"))) + 1)
     out = re.sub(r"^[-–—]\s*", "", out)
-    parts = [p for p in _SENT_OUT.split(out) if p.strip()]
+    parts = _split_sentences(out)
     if len(parts) > n_src:
         out = " ".join(parts[:n_src])
     out = re.sub(r"\b(\w+)(?:[,\s]+\1\b)+", r"\1", out, flags=re.I)  # "Sim, sim, sim" → "Sim"
@@ -152,7 +189,8 @@ class Translator:
 
     @staticmethod
     def download_size_hint(lang: str = "") -> str:
-        return "~620 MB, um único download que serve para todos os idiomas"
+        from .i18n import t
+        return t("~620 MB, um único download que serve para todos os idiomas")
 
     def install(self, progress=None) -> None:
         self.nllb.download(progress)

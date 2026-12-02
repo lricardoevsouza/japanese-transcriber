@@ -7,7 +7,9 @@ from PySide6.QtCore import QPoint, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import QTextBrowser, QTextEdit
 
+from ..i18n import t
 from ..japanese import PUNCT_POS, group_words, kana_line, romaji_line
+from . import theme
 
 
 def is_dark(widget) -> bool:
@@ -47,15 +49,15 @@ class TranscriptView(QTextBrowser):
 
     # ------------------------------------------------------------------ aparência
     def _apply_colors(self):
-        dark = is_dark(self)
-        self.c_ja = QColor("#f2f2f2" if dark else "#1b1b1b")
-        self.c_kana = QColor("#8fc7ff" if dark else "#1d5fa8")
-        self.c_rom = QColor("#a9a9a9" if dark else "#666666")
-        self.c_tr = QColor("#9ed69a" if dark else "#2f7a32")
-        self.c_time = QColor("#7d7d7d" if dark else "#8a8a8a")
-        self.c_partial = QColor("#9a9a9a" if dark else "#8a8a8a")
-        self.c_hl = QColor("#7a5d00" if dark else "#ffe27a")
-        self.c_seg_hl = QColor(255, 255, 255, 18) if dark else QColor(0, 0, 0, 12)
+        tk = theme.current()
+        self.c_ja = QColor(tk.text)
+        self.c_kana = QColor(tk.kana)
+        self.c_rom = QColor(tk.romaji)
+        self.c_tr = QColor(tk.translation)
+        self.c_time = QColor(tk.faint)
+        self.c_partial = QColor(tk.muted)
+        self.c_hl = QColor(tk.highlight)
+        self.c_seg_hl = QColor(tk.seg_highlight)
 
     def set_font_size(self, size: int):
         self.base_size = size
@@ -209,7 +211,7 @@ class TranscriptView(QTextBrowser):
             self._new_line(cur)
             tr = seg.get("translations", {}).get(o["lang"])
             if not tr:
-                tr = "…" if o.get("tr_ok", True) else "(tradução não instalada — escolha o idioma na barra para baixar)"
+                tr = "…" if o.get("tr_ok", True) else t("(tradução não instalada — escolha o idioma para baixar)")
             cur.insertText(tr, self._fmt(self.c_tr, 0.95, italic=True))
         bf = cur.blockFormat()
         bf.setBottomMargin(10)
@@ -224,7 +226,7 @@ class TranscriptView(QTextBrowser):
         o = self.opts
         toks = self._partial_tokens
         self._new_line(cur, top=4)
-        cur.insertText("🎧 ouvindo…", self._fmt(self.c_time, 0.62, italic=True))
+        cur.insertText("● " + t("ouvindo…"), self._fmt(self.c_time, 0.62, italic=True))
         if o["ja"] or not toks:
             self._new_line(cur)
             cur.insertText(self._partial_text, self._fmt(self.c_partial, 1.25, italic=True))
@@ -314,11 +316,6 @@ class TranscriptView(QTextBrowser):
             self.tokenClicked.emit(int(i), int(j), QCursor.pos())
         elif href.startswith("seek:"):
             self.seekRequested.emit(float(href[5:]))
-
-    def changeEvent(self, e):
-        super().changeEvent(e)
-        if e.type() == e.Type.PaletteChange:
-            self.rerender()
 
     def wheelEvent(self, e):
         if e.modifiers() & Qt.ControlModifier:

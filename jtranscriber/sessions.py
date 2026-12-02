@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .audio.wavfile import AppendableWav
+from .i18n import t
 from .paths import sessions_dir
 
 
@@ -33,7 +34,7 @@ class Session:
         p = sessions_dir() / sid
         p.mkdir(parents=True)
         meta = {
-            "name": name or now.strftime("Sessão %d/%m/%Y %H:%M"),
+            "name": name or now.strftime(t("Sessão %d/%m/%Y %H:%M")),
             "created": time.time(),
             "updated": time.time(),
             "duration": 0.0,

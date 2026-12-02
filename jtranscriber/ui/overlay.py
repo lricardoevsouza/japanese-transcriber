@@ -7,6 +7,7 @@ from PySide6.QtCore import QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter
 from PySide6.QtWidgets import QLabel, QSizeGrip, QSizePolicy, QVBoxLayout, QWidget
 
+from ..i18n import t
 from ..japanese import kana_line, romaji_line
 
 
@@ -18,7 +19,7 @@ class Overlay(QWidget):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.setWindowTitle("Legenda")
+        self.setWindowTitle(t("Legenda"))
         self.font_size = font_size
         self.opacity = opacity
         self.opts = dict(ja=True, kana=True, romaji=True, tr=True, lang="pb")
@@ -41,8 +42,8 @@ class Overlay(QWidget):
         lay.addWidget(self.label, 1)
         grip = QSizeGrip(self)
         lay.addWidget(grip, 0, Qt.AlignRight | Qt.AlignBottom)
-        self.setToolTip("Arraste para mover • canto inferior direito para redimensionar • "
-                        "roda do mouse para mudar o tamanho da fonte • duplo clique para ocultar")
+        self.setToolTip(t("Arraste para mover • canto inferior direito para redimensionar • "
+                          "roda do mouse para mudar o tamanho da fonte • duplo clique para ocultar"))
         self.setMinimumSize(240, 60)
         self.resize(900, 190)
         self._render()
@@ -125,7 +126,7 @@ class Overlay(QWidget):
         blocks = [b for b in blocks if b]
         if not blocks:
             blocks = [f"<div style='font-size:{int(self.font_size * 0.7)}px; color:#bbbbbb'>"
-                      "Aguardando fala em japonês…</div>"]
+                      + t("Aguardando fala em japonês…") + "</div>"]
         return "<div style='margin-bottom:6px'></div>".join(blocks)
 
     def _render(self):

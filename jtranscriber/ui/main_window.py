@@ -1,13 +1,16 @@
 """Janela principal."""
 from __future__ import annotations
 
+import subprocess
+import sys
 from datetime import datetime
 
-from PySide6.QtCore import QByteArray, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QByteArray, QProcess, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QSplitter, QTabWidget, QToolBar, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+    QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSlider, QTabWidget, QVBoxLayout,
+    QWidget,
 )
 
 from .. import APP_NAME, models
@@ -16,22 +19,115 @@ from ..audio.player import Player
 from ..config import Settings
 from ..dictionary import Dictionary
 from ..engine import Engine
+from ..i18n import t
 from ..sessions import Session
 from ..translation import Translator, lang_name
+from . import theme
 from .display_options import DisplayOptions
+from .icons import icon
 from .overlay import Overlay
-from .settings_dialog import SettingsDialog
+from .settings_dialog import TAB_TRANSLATION, SettingsDialog
 from .tasks import run_with_dialog
 from .transcript_view import TranscriptView, fmt_time
 from .word_popup import WordPopup
 
+
+def card(*, margins=(16, 14, 16, 14), spacing=10) -> tuple[QFrame, QVBoxLayout]:
+    f = QFrame()
+    f.setObjectName("card")
+    lay = QVBoxLayout(f)
+    lay.setContentsMargins(*margins)
+    lay.setSpacing(spacing)
+    return f, lay
+
+
+def divider() -> QFrame:
+    d = QFrame()
+    d.setObjectName("divider")
+    return d
+
+
+def label(text: str, name: str = "") -> QLabel:
+    lbl = QLabel(text)
+    if name:
+        lbl.setObjectName(name)
+    return lbl
+
+
+class SessionItem(QWidget):
+    """Linha da lista de sessões: ponto vermelho quando gravando, nome e detalhes.
+    Ao passar o mouse aparecem os botões de renomear e excluir."""
+
+    def __init__(self, sid: str, on_rename, on_delete):
+        super().__init__()
+        self.sid = sid
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 8, 6, 8)
+        lay.setSpacing(10)
+        self.dot = QLabel("●")
+        self.dot.setFixedWidth(10)
+        self.title = label("", "itemTitle")
+        self.sub = label("", "itemSub")
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        col.addWidget(self.title)
+        col.addWidget(self.sub)
+        lay.addWidget(self.dot, 0, Qt.AlignTop)
+        lay.addLayout(col, 1)
+        self.btn_rename = QPushButton()
+        self.btn_rename.setToolTip(t("Renomear sessão"))
+        self.btn_rename.clicked.connect(lambda: on_rename(self.sid))
+        self.btn_delete = QPushButton()
+        self.btn_delete.setToolTip(t("Excluir sessão"))
+        self.btn_delete.clicked.connect(lambda: on_delete(self.sid))
+        for b in (self.btn_rename, self.btn_delete):
+            b.setObjectName("ghost")
+            b.setFixedSize(26, 26)
+            b.setIconSize(QSize(15, 15))
+            b.setCursor(Qt.PointingHandCursor)
+            lay.addWidget(b, 0, Qt.AlignVCenter)
+        self.refresh_icons()
+        self._show_actions(False)
+
+    def refresh_icons(self):
+        tk = theme.current()
+        self.btn_rename.setIcon(icon("pencil", tk.muted, 15))
+        self.btn_delete.setIcon(icon("trash", tk.red, 15))
+
+    def _show_actions(self, on: bool):
+        # mantém o espaço reservado para o texto não "pular" quando os botões aparecem
+        for b in (self.btn_rename, self.btn_delete):
+            b.setEnabled(on)
+            if not on:
+                b.setIcon(QIcon())
+        if on:
+            self.refresh_icons()
+
+    def enterEvent(self, e):
+        self._show_actions(True)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._show_actions(False)
+        super().leaveEvent(e)
+
+    def set(self, s: Session, live: bool):
+        tk = theme.current()
+        self.title.setText(s.name)
+        if live:
+            self.sub.setText(t("Gravando") + f" · {fmt_time(s.duration)}")
+        else:
+            created = datetime.fromtimestamp(s.meta.get("created", 0)).strftime(t("%d/%m %H:%M"))
+            self.sub.setText(f"{created} · {fmt_time(s.duration)}")
+        self.setToolTip(f"{s.name}\n{fmt_time(s.duration)} · {s.words} {t('palavras')}")
+        self.dot.setStyleSheet(f"color: {tk.red if live else tk.faint}; font-size: 9px;")
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(1100, 720)
+        self.resize(1280, 800)
         self.settings = Settings.load()
         self.translator = Translator(self.settings)
         try:
@@ -43,19 +139,21 @@ class MainWindow(QMainWindow):
         self.player = Player()
         self.session: Session | None = None       # sessão exibida
         self.sessions: dict[str, Session] = {}
-
-        self._build_toolbar()
-        self._build_body()
-        self.statusBar().showMessage("Pronto.")
+        self._icons: list[tuple] = []             # (botão, ícone, papel da cor) para trocar de tema
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(lambda: self.lbl_status.setText(""))
 
         self.overlay = Overlay(self.settings.overlay_font, self.settings.overlay_opacity)
+        self._build()
+
         g = self.settings.overlay_geometry
         if len(g) >= 4:
             self.overlay.setGeometry(*g[:4])
             self.overlay.ensure_visible()   # posição salva fora da tela → volta ao padrão
         else:
             self.overlay.recenter()
-        self.overlay.closed.connect(lambda: self.act_overlay.setChecked(False))
+        self.overlay.closed.connect(lambda: self.ov_switch.setChecked(False))
         self.overlay.geometryChanged.connect(self._overlay_geom)
 
         self.popup = WordPopup(self)
@@ -67,8 +165,9 @@ class MainWindow(QMainWindow):
         e.segment_added.connect(self._on_segment_added)
         e.segment_updated.connect(self._on_segment_updated)
         e.stats.connect(self._on_stats)
-        e.level.connect(lambda v: self.meter.setValue(int(v * 100)))
-        e.status.connect(lambda m: self.statusBar().showMessage(m))
+        # níveis atrasados (fila sendo esvaziada após "Parar") não podem congelar o medidor
+        e.level.connect(lambda v: self.meter.setValue(int(v * 100) if self.engine.running else 0))
+        e.status.connect(self._status)
         e.error.connect(self._on_error)
         e.state_changed.connect(self._on_state)
         e.reprocessed.connect(self._after_reprocess)
@@ -77,143 +176,135 @@ class MainWindow(QMainWindow):
         self.play_timer.setInterval(40)
         self.play_timer.timeout.connect(self._tick_player)
 
+        try:  # tema "Sistema": acompanha a troca claro/escuro do sistema operacional
+            QGuiApplication.styleHints().colorSchemeChanged.connect(
+                lambda *_: self._apply_theme() if self.settings.ui_theme == "system" else None)
+        except Exception:
+            pass
+
         if self.settings.window_geometry:
             self.restoreGeometry(QByteArray.fromBase64(self.settings.window_geometry.encode()))
         self._apply_options()
         self._reload_sessions()
         if self.session_list.count():
             self.session_list.setCurrentRow(0)
+        else:
+            self._session_selected(None)
+        self._status(t("Pronto."))
 
     # ================================================================ construção
-    def _build_toolbar(self):
-        tb = QToolBar("Principal")
-        tb.setMovable(False)
-        tb.setIconSize(QSize(18, 18))
-        self.addToolBar(tb)
+    def _build(self):
+        root = QWidget()
+        h = QHBoxLayout(root)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        h.addWidget(self._build_sidebar())
+        h.addWidget(self._build_main(), 1)
+        h.addWidget(self._build_right())
+        self.setCentralWidget(root)
 
-        self.btn_listen = QPushButton("●  Ouvir")
-        self.btn_listen.setCheckable(True)
-        self.btn_listen.setMinimumWidth(110)
-        self.btn_listen.setToolTip("Começar/parar de ouvir o áudio do computador (Ctrl+L)")
-        self.btn_listen.setShortcut(QKeySequence("Ctrl+L"))
-        self.btn_listen.clicked.connect(self._toggle_listen)
-        tb.addWidget(self.btn_listen)
+    def _set_icon(self, btn, name: str, role: str = "text", size: int = 18):
+        """Define um ícone e lembra dele para recolorir quando o tema mudar."""
+        self._icons = [x for x in self._icons if x[0] is not btn]
+        self._icons.append((btn, name, role, size))
+        self._paint_icon(btn, name, role, size)
 
-        self.meter = QProgressBar()
-        self.meter.setRange(0, 100)
-        self.meter.setTextVisible(False)
-        self.meter.setFixedSize(70, 10)
-        self.meter.setToolTip("Nível do áudio capturado — se ficar parado com som tocando, "
-                              "a captura não está recebendo áudio")
-        self.meter.setStyleSheet("QProgressBar{border:1px solid #888; border-radius:4px; background:transparent}"
-                                 "QProgressBar::chunk{background:#43a047; border-radius:3px}")
-        tb.addWidget(self.meter)
+    @staticmethod
+    def _paint_icon(w, name, role, size):
+        ic = icon(name, getattr(theme.current(), role), size)
+        if isinstance(w, QLabel):
+            w.setPixmap(ic.pixmap(size, size))
+        else:
+            w.setIcon(ic)
+            w.setIconSize(QSize(size, size))
 
-        self.source = QComboBox()
-        self.source.setToolTip("De onde vem o áudio")
-        self.source.setMinimumWidth(170)
-        self._fill_sources()
-        self.source.currentIndexChanged.connect(self._source_changed)
-        tb.addWidget(self.source)
-        tb.addSeparator()
+    def _refresh_icons(self):
+        for w, name, role, size in self._icons:
+            self._paint_icon(w, name, role, size)
 
-        s = self.settings
-        self.act_overlay = QAction("Legenda flutuante", self)
-        self.act_overlay.setCheckable(True)
-        self.act_overlay.setChecked(s.overlay_enabled)
-        self.act_overlay.setToolTip("Mostra a transcrição sobre qualquer janela enquanto ouve")
-        self.act_overlay.toggled.connect(self._overlay_toggled)
-        tb.addAction(self.act_overlay)
+    def _build_sidebar(self) -> QWidget:
+        side = QWidget()
+        side.setObjectName("sidebar")
+        side.setAttribute(Qt.WA_StyledBackground, True)
+        side.setFixedWidth(270)
+        v = QVBoxLayout(side)
+        v.setContentsMargins(16, 18, 16, 14)
+        v.setSpacing(12)
 
-        # o que a LEGENDA FLUTUANTE mostra
-        self.ov_opts = DisplayOptions("", s.show_japanese, s.show_kana, s.show_romaji,
-                                      s.show_translation, s.translation_lang)
-        self.ov_opts.setToolTip("O que aparece na legenda flutuante")
-        self._wire_opts(self.ov_opts)
-        tb.addWidget(self.ov_opts)
+        top = QHBoxLayout()
+        logo = label("字", "logo")
+        logo.setFixedSize(34, 34)
+        logo.setAlignment(Qt.AlignCenter)
+        top.addWidget(logo)
+        top.addWidget(label("Japanese Transcriber", "appName"), 1)
+        v.addLayout(top)
+        v.addWidget(divider())
 
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        tb.addWidget(spacer)
-        act = QAction("⚙ Configurações", self)
-        act.triggered.connect(self._open_settings)
-        tb.addAction(act)
-
-    def _build_body(self):
-        split = QSplitter(Qt.Horizontal)
-
-        # ------- lista de sessões
-        left = QWidget()
-        lv = QVBoxLayout(left)
-        lv.setContentsMargins(8, 8, 4, 8)
-        title = QLabel("<b>Sessões</b>")
-        lv.addWidget(title)
-        self.session_list = QListWidget()
-        self.session_list.setAlternatingRowColors(True)
-        self.session_list.currentItemChanged.connect(self._session_selected)
-        lv.addWidget(self.session_list, 1)
-        hb = QHBoxLayout()
-        b_new = QPushButton("+ Nova")
+        sec = QHBoxLayout()
+        sec.addWidget(label(t("SESSÕES"), "section"))
+        sec.addStretch(1)
+        b_new = QPushButton(t("Nova"))
+        b_new.setToolTip(t("Criar uma nova sessão"))
+        self._set_icon(b_new, "plus", size=14)
         b_new.clicked.connect(self._new_session)
-        b_ren = QPushButton("Renomear")
-        b_ren.clicked.connect(self._rename_session)
-        b_del = QPushButton("Excluir")
-        b_del.clicked.connect(self._delete_session)
-        for b in (b_new, b_ren, b_del):
-            hb.addWidget(b)
-        lv.addLayout(hb)
-        split.addWidget(left)
+        sec.addWidget(b_new)
+        v.addLayout(sec)
 
-        # ------- sessão
-        s = self.settings
-        right = QWidget()
-        rv = QVBoxLayout(right)
-        rv.setContentsMargins(4, 8, 8, 8)
+        self.session_list = QListWidget()
+        self.session_list.setObjectName("sessions")
+        self.session_list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.session_list.currentItemChanged.connect(self._session_selected)
+        v.addWidget(self.session_list, 1)
+
+        v.addWidget(divider())
+        bottom = QHBoxLayout()
+        b_set = QPushButton(t("Configurações"))
+        b_set.setObjectName("ghost")
+        self._set_icon(b_set, "settings")
+        b_set.clicked.connect(lambda: self._open_settings())
+        bottom.addWidget(b_set)
+        bottom.addStretch(1)
+        self.btn_theme = QPushButton()
+        self.btn_theme.setObjectName("ghost")
+        self.btn_theme.setToolTip(t("Alternar tema claro/escuro"))
+        self.btn_theme.clicked.connect(self._toggle_theme)
+        bottom.addWidget(self.btn_theme)
+        v.addLayout(bottom)
+        self._update_theme_button()
+        return side
+
+    def _build_main(self) -> QWidget:
+        main = QWidget()
+        main.setObjectName("main")
+        v = QVBoxLayout(main)
+        v.setContentsMargins(20, 16, 12, 14)
+        v.setSpacing(12)
+
+        # ---- cabeçalho: título da sessão · gravando + cronômetro · ouvir
         head = QHBoxLayout()
-        self.lbl_name = QLabel("Nenhuma sessão")
-        f = self.lbl_name.font()
-        f.setPointSize(f.pointSize() + 4)
-        f.setBold(True)
-        self.lbl_name.setFont(f)
-        self.lbl_rec = QLabel("")
-        self.lbl_rec.setStyleSheet("color:#e53935; font-weight:bold")
-        self.lbl_stats = QLabel("")
-        self.lbl_stats.setToolTip("Tempo de áudio escutado · quantidade de palavras em japonês")
-        f2 = self.lbl_stats.font()
-        f2.setPointSize(f2.pointSize() + 1)
-        self.lbl_stats.setFont(f2)
+        head.setSpacing(8)
+        self.lbl_name = label(t("Nenhuma sessão"), "sessionTitle")
+        self.lbl_name.setMinimumHeight(40)
         head.addWidget(self.lbl_name)
-        head.addWidget(self.lbl_rec)
         head.addStretch(1)
-        self.btn_reprocess = QPushButton("↻ Reprocessar")
-        self.btn_reprocess.setToolTip("Refaz a análise do texto desta sessão (palavras, kanji, romaji) "
-                                      "e a tradução com o tradutor atual")
-        self.btn_reprocess.clicked.connect(self._reprocess)
-        head.addWidget(self.btn_reprocess)
-        head.addWidget(self.lbl_stats)
-        rv.addLayout(head)
+        v.addLayout(head)
 
-        # o que o TEXTO DA SESSÃO mostra (independente da legenda)
-        orow = QHBoxLayout()
-        self.sess_opts = DisplayOptions("Exibir na sessão:", s.session_show_japanese, s.session_show_kana,
-                                        s.session_show_romaji, s.session_show_translation,
-                                        s.session_translation_lang)
-        self._wire_opts(self.sess_opts)
-        orow.addWidget(self.sess_opts)
-        orow.addStretch(1)
-        rv.addLayout(orow)
-
+        # ---- cartão principal: reprodução · opções · texto
+        box, cv = card(margins=(20, 14, 20, 10), spacing=10)
         pb = QHBoxLayout()
-        self.btn_play = QPushButton("▶")
-        self.btn_play.setFixedWidth(44)
-        self.btn_play.setToolTip("Reproduzir o áudio da sessão (Espaço)")
+        pb.setSpacing(10)
+        self.btn_play = QPushButton()
+        self.btn_play.setObjectName("round")
+        self.btn_play.setToolTip(t("Reproduzir o áudio da sessão (Espaço)"))
+        self._set_icon(self.btn_play, "play", "text", 16)
         self.btn_play.clicked.connect(self._toggle_play)
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setRange(0, 0)
-        self.slider.sliderMoved.connect(lambda v: self._seek(v / 10, play=False))
+        self.slider.sliderMoved.connect(lambda val: self._seek(val / 10, play=False))
         self.slider.sliderReleased.connect(lambda: self._seek(self.slider.value() / 10, play=None))
-        self.lbl_pos = QLabel("00:00 / 00:00")
+        self.lbl_pos = label("00:00 / 00:00", "muted")
         self.speed = QComboBox()
+        self.speed.setToolTip(t("Velocidade de reprodução"))
         for sp in ("0.5x", "0.75x", "1x", "1.25x", "1.5x", "1.75x", "2x"):
             self.speed.addItem(sp, float(sp[:-1]))
         self.speed.setCurrentIndex(2)
@@ -222,35 +313,189 @@ class MainWindow(QMainWindow):
         pb.addWidget(self.slider, 1)
         pb.addWidget(self.lbl_pos)
         pb.addWidget(self.speed)
-        rv.addLayout(pb)
+        cv.addLayout(pb)
+        cv.addWidget(divider())
+
+        s = self.settings
+        orow = QHBoxLayout()
+        self.sess_opts = DisplayOptions(t("Exibir:"), s.session_show_japanese, s.session_show_kana,
+                                        s.session_show_romaji, s.session_show_translation,
+                                        s.session_translation_lang)
+        self.sess_opts.setToolTip(t("O que aparece no texto da sessão"))
+        self._wire_opts(self.sess_opts)
+        orow.addWidget(self.sess_opts)
+        orow.addStretch(1)
+        cv.addLayout(orow)
 
         self.view = TranscriptView()
+        self.view.setObjectName("transcript")
         self.view.base_size = self.settings.transcript_font
         self.view.tokenClicked.connect(self._token_clicked)
-        self.view.seekRequested.connect(lambda t: self._seek(t, play=True))
-        rv.addWidget(self.view, 1)
-        hint = QLabel("Dica: clique numa palavra para ver o significado · clique no horário para ouvir "
-                      "daquele ponto · Ctrl+roda do mouse muda o tamanho do texto")
-        hint.setStyleSheet("color: gray; font-size: 11px")
-        rv.addWidget(hint)
-        split.addWidget(right)
-        split.setStretchFactor(1, 1)
-        split.setSizes([260, 840])
-        self.setCentralWidget(split)
+        self.view.seekRequested.connect(lambda sec: self._seek(sec, play=True))
+        cv.addWidget(self.view, 1)
+        hint = label(t("Clique numa palavra para ver o significado · clique no horário para ouvir daquele "
+                       "ponto · Ctrl+roda do mouse muda o tamanho do texto"), "small")
+        hint.setWordWrap(True)
+        cv.addWidget(hint)
+        v.addWidget(box, 1)
+
+        # ---- rodapé: contagens e status
+        foot = QFrame()
+        foot.setObjectName("footer")
+        fh = QHBoxLayout(foot)
+        fh.setContentsMargins(14, 7, 14, 7)
+        fh.setSpacing(6)
+
+        def stat(icon_name: str, tip: str) -> QLabel:
+            ic = QLabel()
+            self._set_icon(ic, icon_name, "faint", 14)
+            val = label("", "small")
+            ic.setToolTip(tip)
+            val.setToolTip(tip)
+            fh.addWidget(ic)
+            fh.addWidget(val)
+            fh.addSpacing(14)
+            return val
+
+        self.lbl_words = stat("type", t("Palavras em japonês"))
+        self.lbl_dur = stat("clock", t("Tempo de áudio escutado"))
+        self.lbl_sents = stat("list", t("Frases"))
+        fh.addStretch(1)
+        self.ic_status = QLabel()
+        self._set_icon(self.ic_status, "activity", "faint", 14)
+        self.lbl_status = label("", "small")
+        fh.addWidget(self.ic_status)
+        fh.addWidget(self.lbl_status)
+        v.addWidget(foot)
 
         sp = QAction(self)
         sp.setShortcut(QKeySequence(Qt.Key_Space))
         sp.triggered.connect(self._toggle_play)
         self.view.addAction(sp)
+        return main
+
+    def _build_right(self) -> QWidget:
+        right = QWidget()
+        right.setObjectName("rightPanel")
+        right.setFixedWidth(300)
+        v = QVBoxLayout(right)
+        v.setContentsMargins(4, 16, 16, 14)
+        v.setSpacing(12)
+        s = self.settings
+
+        # ---- captura
+        c, cl = card()
+        crow = QHBoxLayout()
+        crow.addWidget(label(t("Captura"), "cardTitle"))
+        crow.addStretch(1)
+        self.lbl_timer = label("", "timer")      # "● Gravando  00:12" (indicador + cronômetro)
+        self.lbl_timer.setTextFormat(Qt.RichText)
+        self.lbl_timer.setToolTip(t("Tempo de áudio escutado"))
+        crow.addWidget(self.lbl_timer)
+        cl.addLayout(crow)
+        self.source = QComboBox()
+        self.source.setToolTip(t("De onde vem o áudio"))
+        self._fill_sources()
+        self.source.currentIndexChanged.connect(self._source_changed)
+        cl.addWidget(self.source)
+        mrow = QHBoxLayout()
+        mrow.addWidget(label(t("Nível do áudio"), "small"))
+        self.meter = QProgressBar()
+        self.meter.setObjectName("meter")
+        self.meter.setRange(0, 100)
+        self.meter.setTextVisible(False)
+        self.meter.setToolTip(t("Nível do áudio capturado — se ficar parado com som tocando, "
+                                "a captura não está recebendo áudio"))
+        mrow.addWidget(self.meter, 1)
+        cl.addLayout(mrow)
+        self.btn_listen = QPushButton(t("Ouvir"))
+        self.btn_listen.setObjectName("listen")
+        self.btn_listen.setToolTip(t("Começar/parar de ouvir o áudio do computador (Ctrl+L)"))
+        self.btn_listen.setShortcut(QKeySequence("Ctrl+L"))
+        self._set_icon(self.btn_listen, "mic", "accent_text", 16)
+        self.btn_listen.clicked.connect(self._toggle_listen)
+        cl.addWidget(self.btn_listen)
+        v.addWidget(c)
+
+        # ---- legenda flutuante
+        c, cl = card()
+        hrow = QHBoxLayout()
+        hrow.addWidget(label(t("Legenda flutuante"), "cardTitle"))
+        hrow.addStretch(1)
+        self.ov_switch = QCheckBox()
+        self.ov_switch.setObjectName("switch")
+        self.ov_switch.setToolTip(t("Mostra a transcrição sobre qualquer janela enquanto ouve"))
+        self.ov_switch.setChecked(s.overlay_enabled)
+        self.ov_switch.toggled.connect(self._overlay_toggled)
+        hrow.addWidget(self.ov_switch)
+        cl.addLayout(hrow)
+        note = label(t("O que aparece na legenda sobre as outras janelas:"), "small")
+        note.setWordWrap(True)
+        cl.addWidget(note)
+        self.ov_opts = DisplayOptions("", s.show_japanese, s.show_kana, s.show_romaji,
+                                      s.show_translation, s.translation_lang, vertical=True)
+        self._wire_opts(self.ov_opts)
+        cl.addWidget(self.ov_opts)
+        v.addWidget(c)
+
+        # ---- áudio da sessão
+        c, cl = card(spacing=6)
+        cl.addWidget(label(t("Áudio da sessão"), "cardTitle"))
+        self.btn_reveal = QPushButton(t("Mostrar áudio no computador"))
+        self.btn_reveal.setObjectName("rowButton")
+        self.btn_reveal.setToolTip(t("Abre a pasta da sessão com o arquivo de áudio selecionado"))
+        self._set_icon(self.btn_reveal, "folder", "muted", 16)
+        self.btn_reveal.clicked.connect(self._reveal_audio)
+        cl.addWidget(self.btn_reveal)
+        self.btn_reprocess = QPushButton(t("Reprocessar texto e tradução"))
+        self.btn_reprocess.setObjectName("rowButton")
+        self.btn_reprocess.setToolTip(t("Refaz a análise do texto desta sessão (palavras, kanji, romaji) "
+                                        "e a tradução com o tradutor atual"))
+        self._set_icon(self.btn_reprocess, "refresh", "muted", 16)
+        self.btn_reprocess.clicked.connect(self._reprocess)
+        cl.addWidget(self.btn_reprocess)
+        v.addWidget(c)
+        v.addStretch(1)
+        return right
+
+    # ================================================================ status e tema
+    def _status(self, msg: str, ms: int = 0):
+        self.lbl_status.setText(msg)
+        if ms:
+            self._status_timer.start(ms)
+        else:
+            self._status_timer.stop()
+
+    def _apply_theme(self):
+        theme.apply(QApplication.instance(), self.settings.ui_theme)
+        self._refresh_icons()
+        self._update_theme_button()
+        self.view.rerender()
+        for sid in list(self.sessions):
+            self._refresh_item(sid)
+        for i in range(self.session_list.count()):
+            w = self.session_list.itemWidget(self.session_list.item(i))
+            if isinstance(w, SessionItem):
+                w.refresh_icons()
+                w._show_actions(False)
+
+    def _update_theme_button(self):
+        dark = theme.current().dark
+        self._set_icon(self.btn_theme, "sun" if dark else "moon", "muted", 17)
+
+    def _toggle_theme(self):
+        self.settings.ui_theme = "light" if theme.current().dark else "dark"
+        self.settings.save()
+        self._apply_theme()
 
     # ================================================================ fontes e idiomas
     def _fill_sources(self):
         self.source.blockSignals(True)
         self.source.clear()
         if system_audio_supported():
-            self.source.addItem("🔊 Áudio do sistema", "system")
+            self.source.addItem(t("Áudio do sistema"), "system")
         for name in list_input_devices():
-            self.source.addItem(f"🎤 {name}", f"input:{name}")
+            self.source.addItem(name, f"input:{name}")
         i = self.source.findData(self.settings.audio_source)
         self.source.setCurrentIndex(max(0, i))
         self.source.blockSignals(False)
@@ -265,7 +510,7 @@ class MainWindow(QMainWindow):
         w.fill_langs(self.translator)
         w.changed.connect(self._options_changed)
         w.languageRequested.connect(lambda code, w=w: self._lang_requested(w, code))
-        w.moreRequested.connect(lambda: self._open_settings(tab=1))
+        w.moreRequested.connect(lambda: self._open_settings(tab=TAB_TRANSLATION))
 
     def _fill_langs(self):
         for w in (self.ov_opts, self.sess_opts):
@@ -281,15 +526,15 @@ class MainWindow(QMainWindow):
             apply()
             return
         r = QMessageBox.question(
-            self, "Baixar tradução",
-            f"A tradução para {lang_name(code)} ainda não está instalada.\n"
-            f"Baixar agora? ({self.translator.download_size_hint(code)}; apenas uma vez, funciona offline depois)")
+            self, t("Baixar tradução"),
+            t("A tradução para {lang} ainda não está instalada.\nBaixar agora? ({size}; apenas uma vez, "
+              "funciona offline depois)", lang=lang_name(code), size=self.translator.download_size_hint(code)))
         if r != QMessageBox.Yes:
             self._fill_langs()
             return
-        run_with_dialog(self, f"Baixando {lang_name(code)}",
+        run_with_dialog(self, t("Baixando tradução"),
                         lambda p: self.translator.install_language(code, p), lambda _: apply(),
-                        lambda m: (QMessageBox.warning(self, "Erro", f"Falha no download:\n{m}"),
+                        lambda m: (QMessageBox.warning(self, t("Erro"), t("Falha no download:\n{msg}", msg=m)),
                                    self._fill_langs()))
 
     # ================================================================ opções de exibição
@@ -328,8 +573,10 @@ class MainWindow(QMainWindow):
             s = self.sessions.setdefault(s.id, s)
             it = QListWidgetItem()
             it.setData(Qt.UserRole, s.id)
-            self._update_item(it, s)
+            w = SessionItem(s.id, self._rename_session, self._delete_session)
             self.session_list.addItem(it)
+            self.session_list.setItemWidget(it, w)
+            self._update_item(it, s)
         self.session_list.blockSignals(False)
         if select_id:
             for i in range(self.session_list.count()):
@@ -338,9 +585,10 @@ class MainWindow(QMainWindow):
                     break
 
     def _update_item(self, it: QListWidgetItem, s: Session):
-        created = datetime.fromtimestamp(s.meta.get("created", 0)).strftime("%d/%m/%Y %H:%M")
-        rec = "🔴 " if self.engine.session is s and self.engine.running else ""
-        it.setText(f"{rec}{s.name}\n⏱ {fmt_time(s.duration)} · {s.words} palavras · {created}")
+        w = self.session_list.itemWidget(it)
+        if isinstance(w, SessionItem):
+            w.set(s, self.engine.session is s and self.engine.running)
+            it.setSizeHint(QSize(0, w.sizeHint().height()))
 
     def _item_for(self, sid: str) -> QListWidgetItem | None:
         for i in range(self.session_list.count()):
@@ -349,13 +597,25 @@ class MainWindow(QMainWindow):
                 return it
         return None
 
+    def _refresh_item(self, sid: str):
+        it = self._item_for(sid)
+        if it and sid in self.sessions:
+            self._update_item(it, self.sessions[sid])
+
     def _session_selected(self, cur: QListWidgetItem | None, _prev=None):
         self._stop_player()
-        if cur is None:
+        has = cur is not None
+        for w in (self.btn_reveal, self.btn_reprocess):
+            w.setEnabled(has)
+        if not has:
             self.session = None
             self.view.set_segments([])
-            self.lbl_name.setText("Nenhuma sessão")
-            self.lbl_stats.setText("")
+            self.lbl_name.setText(t("Nenhuma sessão"))
+            for lbl in (self.lbl_words, self.lbl_dur, self.lbl_sents):
+                lbl.setText("–")
+            self._status(t("Clique em Ouvir para começar uma sessão."))
+            self._update_playback_enabled()
+            self.lbl_timer.setText("")
             return
         s = self.sessions[cur.data(Qt.UserRole)]
         self.session = s
@@ -365,30 +625,57 @@ class MainWindow(QMainWindow):
         self.player.load(s.audio_path)
         self.player.seek(0)
         self._update_slider()
+        self._update_playback_enabled()
         self._ensure_translations()
 
     def _update_header(self):
         s = self.session
         if not s:
             return
-        self.lbl_stats.setText(f"⏱ {fmt_time(s.duration)}   ·   語 {s.words} palavras")
         live = self.engine.running and self.engine.session is s
-        self.lbl_rec.setText("● GRAVANDO" if live else "")
+        timer = fmt_time(s.duration)
+        if live:
+            red = theme.current().red
+            timer = (f"<span style='color:{red}; font-weight:600; font-family:sans-serif'>● {t('Gravando')}</span>"
+                     f"&nbsp;&nbsp;&nbsp;{timer}")
+        self.lbl_timer.setText(timer)
+        self.lbl_words.setText(f"{s.words} {t('palavras')}")
+        self.lbl_dur.setText(fmt_time(s.duration))
+        self.lbl_sents.setText(f"{len(s.segments)} {t('frases')}")
+
+    def _reveal_audio(self):
+        """Abre o gerenciador de arquivos com o áudio da sessão selecionado."""
+        s = self.session
+        if not s:
+            return
+        path = s.audio_path
+        if not path.exists():
+            QMessageBox.information(self, APP_NAME, t("Esta sessão ainda não tem áudio gravado."))
+            return
+        try:
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", str(path)])
+            elif sys.platform == "win32":
+                subprocess.Popen(f'explorer /select,"{path}"')
+            else:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+        except Exception:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
     def _reprocess(self):
         s = self.session
         if not s or not s.segments:
             return
         if self.engine.running and self.engine.session is s:
-            QMessageBox.information(self, APP_NAME, "Pare de ouvir antes de reprocessar esta sessão.")
+            QMessageBox.information(self, APP_NAME, t("Pare de ouvir antes de reprocessar esta sessão."))
             return
         if not self.dictionary.installed():
-            r = QMessageBox.question(self, APP_NAME, "Para escrever com kanji palavras transcritas em kana, "
-                                     "o dicionário é necessário. Continuar mesmo assim?")
+            r = QMessageBox.question(self, APP_NAME, t("Para escrever com kanji palavras transcritas em kana, "
+                                                       "o dicionário é necessário. Continuar mesmo assim?"))
             if r != QMessageBox.Yes:
                 return
         self.btn_reprocess.setEnabled(False)
-        self.statusBar().showMessage("Reprocessando a sessão…")
+        self._status(t("Reprocessando a sessão…"))
         self.engine.reprocess_session(s)
 
     def _after_reprocess(self, sid: str):
@@ -400,8 +687,8 @@ class MainWindow(QMainWindow):
             self._ensure_translations()
 
     def _new_session(self):
-        name, ok = QInputDialog.getText(self, "Nova sessão", "Nome da sessão:",
-                                        text=datetime.now().strftime("Sessão %d/%m/%Y %H:%M"))
+        name, ok = QInputDialog.getText(self, t("Nova sessão"), t("Nome da sessão:"),
+                                        text=datetime.now().strftime(t("Sessão %d/%m/%Y %H:%M")))
         if not ok:
             return None
         s = Session.create(name.strip() or None)
@@ -409,61 +696,65 @@ class MainWindow(QMainWindow):
         self._reload_sessions(select_id=s.id)
         return s
 
-    def _rename_session(self):
-        if not self.session:
+    def _rename_session(self, sid: str | None = None):
+        s = self.sessions.get(sid) if sid else self.session
+        if not s:
             return
-        name, ok = QInputDialog.getText(self, "Renomear", "Novo nome:", text=self.session.name)
+        name, ok = QInputDialog.getText(self, t("Renomear"), t("Novo nome:"), text=s.name)
         if ok and name.strip():
-            self.session.rename(name.strip())
-            self.lbl_name.setText(self.session.name)
-            it = self._item_for(self.session.id)
-            if it:
-                self._update_item(it, self.session)
+            s.rename(name.strip())
+            if self.session is s:
+                self.lbl_name.setText(s.name)
+            self._refresh_item(s.id)
 
-    def _delete_session(self):
-        s = self.session
+    def _delete_session(self, sid: str | None = None):
+        s = self.sessions.get(sid) if sid else self.session
         if not s:
             return
         if self.engine.running and self.engine.session is s:
-            QMessageBox.information(self, "Excluir", "Pare de ouvir antes de excluir esta sessão.")
+            QMessageBox.information(self, t("Excluir"), t("Pare de ouvir antes de excluir esta sessão."))
             return
-        r = QMessageBox.question(self, "Excluir sessão",
-                                 f"Excluir a sessão “{s.name}” com todo o texto e áudio?\n"
-                                 "Esta ação não pode ser desfeita.")
+        r = QMessageBox.question(self, t("Excluir sessão"),
+                                 t("Excluir a sessão “{name}” com todo o texto e áudio?\n"
+                                   "Esta ação não pode ser desfeita.", name=s.name))
         if r != QMessageBox.Yes:
             return
-        self._stop_player()
+        shown = self.session is s
+        if shown:
+            self._stop_player()
         row = self.session_list.currentRow()
+        keep = None if shown else (self.session.id if self.session else None)
         s.delete()
         self.sessions.pop(s.id, None)
-        self.session = None
-        self._reload_sessions()
-        if self.session_list.count():
-            self.session_list.setCurrentRow(min(row, self.session_list.count() - 1))
-        else:
-            self._session_selected(None)
+        if shown:
+            self.session = None
+        self._reload_sessions(select_id=keep)
+        if shown:
+            if self.session_list.count():
+                self.session_list.setCurrentRow(min(row, self.session_list.count() - 1))
+            else:
+                self._session_selected(None)
 
     # ================================================================ ouvir
     def _toggle_listen(self):
         if self.engine.running:
             self.engine.stop()
             return
-        self.btn_listen.setChecked(False)
         target = self.session
         if target is not None and target.segments:
             box = QMessageBox(self)
-            box.setWindowTitle("Ouvir")
-            box.setText(f"Continuar gravando na sessão “{target.name}” ou criar uma nova?")
-            b_cont = box.addButton("Continuar esta", QMessageBox.AcceptRole)
-            b_new = box.addButton("Nova sessão", QMessageBox.ActionRole)
-            box.addButton("Cancelar", QMessageBox.RejectRole)
+            box.setWindowTitle(t("Ouvir"))
+            box.setText(t("Continuar gravando na sessão “{name}” ou criar uma nova?", name=target.name))
+            b_cont = box.addButton(t("Continuar esta"), QMessageBox.AcceptRole)
+            b_new = box.addButton(t("Nova sessão"), QMessageBox.ActionRole)
+            box.addButton(t("Cancelar"), QMessageBox.RejectRole)
             box.exec()
             if box.clickedButton() == b_new:
                 target = self._new_session()
             elif box.clickedButton() != b_cont:
                 return
         elif target is None:
-            target = Session.create()
+            target = Session.create(datetime.now().strftime(t("Sessão %d/%m/%Y %H:%M")))
             self.sessions[target.id] = target
             self._reload_sessions(select_id=target.id)
         if target is None:
@@ -471,44 +762,48 @@ class MainWindow(QMainWindow):
         size = self.settings.model_size
         if not models.is_downloaded(size):
             r = QMessageBox.question(
-                self, "Baixar modelo de transcrição",
-                f"Para transcrever, o modelo '{size}' precisa ser baixado (apenas uma vez).\n"
-                "Baixar agora?")
+                self, t("Baixar modelo de transcrição"),
+                t("Para transcrever, o modelo '{size}' precisa ser baixado (apenas uma vez).\nBaixar agora?",
+                  size=size))
             if r != QMessageBox.Yes:
                 return
-            run_with_dialog(self, "Modelo de transcrição", lambda p: models.download(size, p),
+            run_with_dialog(self, t("Modelo de transcrição"), lambda p: models.download(size, p),
                             lambda _: self._start_engine(target),
-                            lambda m: QMessageBox.warning(self, APP_NAME, f"Falha ao baixar o modelo:\n{m}"))
+                            lambda m: QMessageBox.warning(self, APP_NAME,
+                                                          t("Falha ao baixar o modelo:\n{msg}", msg=m)))
             return
         self._start_engine(target)
 
     def _start_engine(self, target: Session):
-        missing = [l for l in self.settings.live_translation_langs() if not self.translator.is_available(l)]
+        missing = [code for code in self.settings.live_translation_langs()
+                   if not self.translator.is_available(code)]
         if missing:
-            self.statusBar().showMessage(
-                f"Tradução para {', '.join(lang_name(l) for l in missing)} não instalada — "
-                "escolha o idioma para baixar.", 8000)
+            self._status(t("Tradução para {langs} não instalada — escolha o idioma para baixar.",
+                           langs=", ".join(lang_name(code) for code in missing)), 8000)
         self._stop_player()
         self.engine.start(target)
 
     def _on_state(self, running: bool):
-        self.btn_listen.setChecked(running)
-        self.btn_listen.setText("■  Parar" if running else "●  Ouvir")
+        self.btn_listen.setText(t("Parar") if running else t("Ouvir"))
+        self.btn_listen.setProperty("recording", running)
+        self.btn_listen.style().unpolish(self.btn_listen)
+        self.btn_listen.style().polish(self.btn_listen)
+        self._set_icon(self.btn_listen, "stop" if running else "mic", "accent_text", 16)
         if running:
-            self.statusBar().showMessage("Preparando (carregando o modelo)…")
+            self.btn_listen.setIcon(icon("stop", "#ffffff", 16))
+            self._status(t("Preparando (carregando o modelo)…"))
         else:
             self.meter.setValue(0)
-        self.btn_listen.setStyleSheet("QPushButton{background:#e53935; color:white; font-weight:bold}"
-                                      if running else "")
         self.source.setEnabled(not running)
-        if running and self.act_overlay.isChecked():
+        if running:
+            self._stop_player()          # nada toca enquanto grava
+        self._update_playback_enabled()
+        if running and self.ov_switch.isChecked():
             self.overlay.show_segment(None)
             self.overlay.show()
         self._update_header()
         for sid in list(self.sessions):
-            it = self._item_for(sid)
-            if it:
-                self._update_item(it, self.sessions[sid])
+            self._refresh_item(sid)
 
     def _on_partial(self, sid: str, text: str, tokens: list):
         if self.session and self.session.id == sid:
@@ -540,17 +835,30 @@ class MainWindow(QMainWindow):
             self._update_header()
             if not self.player.playing:
                 self._update_slider()
-        it = self._item_for(sid)
-        if it:
-            self._update_item(it, s)
+        self._refresh_item(sid)
 
     def _on_error(self, msg: str):
-        self.statusBar().showMessage("Erro.", 5000)
+        self._status(t("Erro."), 5000)
         QMessageBox.warning(self, APP_NAME, msg)
 
     # ================================================================ reprodução
+    def _playback_blocked(self) -> bool:
+        """Enquanto grava, nenhuma sessão pode ser reproduzida."""
+        if self.engine.running:
+            self._status(t("Pare de ouvir para reproduzir o áudio das sessões."), 4000)
+            return True
+        return False
+
+    def _update_playback_enabled(self):
+        ok = self.session is not None and not self.engine.running
+        tip = (t("Reproduzir o áudio da sessão (Espaço)") if not self.engine.running
+               else t("Pare de ouvir para reproduzir o áudio das sessões."))
+        for w in (self.btn_play, self.slider, self.speed):
+            w.setEnabled(ok)
+            w.setToolTip(tip)
+
     def _toggle_play(self):
-        if not self.session:
+        if not self.session or (not self.player.playing and self._playback_blocked()):
             return
         if self.player.playing:
             self.player.pause()
@@ -564,13 +872,13 @@ class MainWindow(QMainWindow):
         try:
             self.player.play()
         except Exception as e:
-            QMessageBox.warning(self, APP_NAME, f"Não foi possível reproduzir o áudio:\n{e}")
+            QMessageBox.warning(self, APP_NAME, t("Não foi possível reproduzir o áudio:\n{msg}", msg=e))
             return
-        self.btn_play.setText("⏸")
+        self._set_icon(self.btn_play, "pause", "text", 16)
         self.play_timer.start()
 
     def _after_pause(self):
-        self.btn_play.setText("▶")
+        self._set_icon(self.btn_play, "play", "text", 16)
         self.play_timer.stop()
         self._update_slider()
 
@@ -580,13 +888,13 @@ class MainWindow(QMainWindow):
         self._after_pause()
         self.view.highlight_time(None)
 
-    def _seek(self, t: float, play: bool | None):
-        if not self.session:
+    def _seek(self, sec: float, play: bool | None):
+        if not self.session or self._playback_blocked():
             return
         if play:
             self.player.load(self.session.audio_path)
-        self.player.seek(t)
-        self.view.highlight_time(t, scroll=False)
+        self.player.seek(sec)
+        self.view.highlight_time(sec, scroll=False)
         self._update_slider()
         if play and not self.player.playing:
             self._toggle_play()
@@ -617,9 +925,10 @@ class MainWindow(QMainWindow):
         self.popup.show_word(toks, self.dictionary, self.translator, self.settings.session_translation_lang, pos)
 
     def _download_dictionary(self):
-        run_with_dialog(self, "Dicionário", self.dictionary.install,
-                        lambda _: self.statusBar().showMessage("Dicionário instalado. Clique numa palavra.", 6000),
-                        lambda m: QMessageBox.warning(self, "Erro", f"Falha ao baixar o dicionário:\n{m}"))
+        run_with_dialog(self, t("Dicionário"), self.dictionary.install,
+                        lambda _: self._status(t("Dicionário instalado. Clique numa palavra."), 6000),
+                        lambda m: QMessageBox.warning(self, t("Erro"),
+                                                      t("Falha ao baixar o dicionário:\n{msg}", msg=m)))
 
     # ================================================================ legenda / configurações
     def _overlay_toggled(self, on: bool):
@@ -635,24 +944,38 @@ class MainWindow(QMainWindow):
         self.settings.overlay_font = g[4]
 
     def _open_settings(self, tab: int = 0):
+        old_lang = self.settings.ui_language
         dlg = SettingsDialog(self.settings, self.translator, self.dictionary, self)
         if isinstance(tab, int) and tab:
             dlg.findChild(QTabWidget).setCurrentIndex(tab)
         dlg.languagesChanged.connect(self._fill_langs)
         dlg.recenterOverlay.connect(lambda: (self.overlay.recenter(), self.overlay.show()))
+        dlg.themeChanged.connect(self._apply_theme)
         if dlg.exec():
             self.overlay.set_style(self.settings.overlay_font, self.settings.overlay_opacity)
             self.view.set_font_size(self.settings.transcript_font)
         self._fill_langs()
         self._apply_options()
+        if self.settings.ui_language != old_lang:
+            self._ask_restart()
+
+    def _ask_restart(self):
+        if self.engine.running:
+            QMessageBox.information(self, APP_NAME, t("O novo idioma será aplicado na próxima vez que o app abrir."))
+            return
+        r = QMessageBox.question(self, APP_NAME, t("Reiniciar o app agora para aplicar o novo idioma?"))
+        if r == QMessageBox.Yes:
+            args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
+            QProcess.startDetached(sys.executable, args)
+            self.close()
 
     def closeEvent(self, e):
         if self.engine.running:
             self.engine.stop()
             # dá tempo para a última frase ser salva
-            t = self.engine._asr_thread
-            if t:
-                t.join(timeout=15)
+            th = self.engine._asr_thread
+            if th:
+                th.join(timeout=15)
         self._stop_player()
         self.settings.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
         self.settings.save()
