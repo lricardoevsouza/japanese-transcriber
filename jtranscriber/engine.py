@@ -32,7 +32,11 @@ HALLUCINATIONS = [
     "日本語の会話の書き起こし",
 ]
 
-SOUND_RMS = 0.004          # abaixo disso é considerado silêncio
+SOUND_RMS = 0.004          # abaixo disso é silêncio (o limite real se adapta ao volume da fala)
+MIN_SOUND_RMS = 0.0005     # limite mínimo, para áudio muito baixo
+NOISE_FACTOR = 3.0         # fala = bem acima do ruído de fundo medido
+INCOMPLETE_SILENCE_S = 2.5 # frase cortada no meio (termina em に, の, て…): espera mais antes de fechar
+MAX_GAIN = 8.0             # amplificação máxima do áudio baixo antes de transcrever
 MAX_SEGMENT_S = 8.0        # força o fechamento de um trecho longo
 EARLY_COMMIT_S = 2.5       # a partir daqui, frases completas são confirmadas sem esperar pausa
 SENTENCE_END = {"。", "！", "？", "!", "?", "…"}
@@ -209,6 +213,10 @@ class Engine(QObject):
         peak = 0.0
         warned = None
         last_early = 0.0
+        speech_level = 0.0      # volume típico da fala (média móvel), para o limite de silêncio
+        noise_floor = -1.0      # ruído de fundo medido (desce rápido, sobe devagar)
+        last_text = ""          # texto provisório mais recente do trecho atual
+        pause_checked = False   # já conferimos se a frase está completa nesta pausa?
 
         def commit(segs):
             nonlocal prompt
@@ -221,7 +229,7 @@ class Engine(QObject):
         def finalize(keep_tail=False):
             """Transcreve o buffer. Com keep_tail, confirma só as frases completas e mantém a última
             (que pode continuar) no buffer — assim o texto aparece sem esperar uma pausa."""
-            nonlocal buf, buf_start, had_speech, silence
+            nonlocal buf, buf_start, had_speech, silence, last_text, pause_checked
             segs = self._transcribe_final(model, buf, buf_start, prompt) if (
                 had_speech and len(buf) > SAMPLE_RATE * 0.3) else []
             if keep_tail and len(segs) >= 2:
@@ -239,6 +247,8 @@ class Engine(QObject):
             buf_start = timeline
             had_speech = False
             silence = 0.0
+            last_text = ""
+            pause_checked = False
 
         while True:
             try:
@@ -255,25 +265,47 @@ class Engine(QObject):
                 chunk, pending = pending[:SAMPLE_RATE // 10], pending[SAMPLE_RATE // 10:]
                 rms = float(np.sqrt(np.mean(chunk * chunk)))
                 peak = max(peak, rms)
-                loud = rms > SOUND_RMS
+                # limite de silêncio adaptativo, baseado no ruído de fundo e no volume da fala:
+                # áudio inteiro baixo ainda é detectado; ruído constante continua sendo silêncio
+                if noise_floor < 0 or rms < noise_floor:
+                    noise_floor = rms
+                else:
+                    noise_floor += (rms - noise_floor) * 0.002
+                threshold = min(SOUND_RMS, max(MIN_SOUND_RMS, noise_floor * NOISE_FACTOR))
+                if speech_level > 0:
+                    threshold = min(threshold, max(MIN_SOUND_RMS, speech_level * 0.25,
+                                                   noise_floor * NOISE_FACTOR))
+                loud = rms > threshold
                 dt = len(chunk) / SAMPLE_RATE
                 if loud:
                     loud_total += dt
                     silence = 0.0
                     had_speech = True
+                    pause_checked = False
+                    speech_level = rms if speech_level <= 0 else speech_level * 0.97 + rms * 0.03
                 else:
                     silence += dt
                 # grava, descartando silêncios longos (o buffer sempre termina em `timeline`)
-                if not (loud or silence <= KEEP_SILENCE_S):
-                    continue
-                timeline = session.append_audio(chunk)
-                buf = np.concatenate([buf, chunk])
-                if not had_speech:
-                    buf = buf[-int(SAMPLE_RATE * 0.3):]
-                buf_start = timeline - len(buf) / SAMPLE_RATE
+                record = loud or silence <= KEEP_SILENCE_S
+                if record:
+                    timeline = session.append_audio(chunk)
+                    buf = np.concatenate([buf, chunk])
+                    if not had_speech:
+                        buf = buf[-int(SAMPLE_RATE * 0.3):]
+                    buf_start = timeline - len(buf) / SAMPLE_RATE
                 if had_speech and silence >= END_SILENCE_S:
-                    finalize()
-                elif had_speech and len(buf) >= SAMPLE_RATE * MAX_SEGMENT_S:
+                    # numa pausa, confere se a frase terminou; se parece cortada (…一瞬に), espera mais
+                    if not pause_checked:
+                        pause_checked = True
+                        try:
+                            last_text = self._transcribe_partial(model, buf, prompt)
+                        except Exception:
+                            last_text = ""
+                    waiting = (japanese.looks_incomplete(last_text) and silence < INCOMPLETE_SILENCE_S
+                               and len(buf) < SAMPLE_RATE * MAX_SEGMENT_S)
+                    if not waiting:
+                        finalize()
+                elif record and had_speech and len(buf) >= SAMPLE_RATE * MAX_SEGMENT_S:
                     finalize(keep_tail=True)
 
             now = time.monotonic()
@@ -303,6 +335,7 @@ class Engine(QObject):
                 last_partial = now
                 try:
                     text = self._transcribe_partial(model, buf, prompt)
+                    last_text = text
                     # já há uma frase completa seguida de mais fala? confirma sem esperar a pausa
                     if (len(buf) > SAMPLE_RATE * EARLY_COMMIT_S and now - last_early > 1.5
                             and re.search(r"[。！？!?].+", text)):
@@ -339,36 +372,65 @@ class Engine(QObject):
         t = text.strip()
         if not t:
             return True
+        if len(re.sub(r"[\s。、！？!?,.…ー〜]", "", t)) <= 1:   # "ん", "あ": ruído, não uma frase
+            return True
         if any(h in t for h in HALLUCINATIONS) and len(t) < 30:
             return True
         if re.search(r"(.{1,6})\1{5,}", t):  # repetição em loop
             return True
         return False
 
+    @staticmethod
+    def _gain(audio: np.ndarray) -> np.ndarray:
+        """Amplifica áudio baixo (até MAX_GAIN×) para o Whisper e o filtro de voz não o descartarem."""
+        if len(audio) == 0:
+            return audio
+        peak = float(np.percentile(np.abs(audio), 99.9))
+        if peak < 1e-4 or peak >= 0.3:
+            return audio
+        return np.clip(audio * min(MAX_GAIN, 0.5 / peak), -1.0, 1.0).astype(np.float32)
+
     def _transcribe_partial(self, model, audio, prompt) -> str:
-        segs, _ = model.transcribe(audio, language="ja", beam_size=1, without_timestamps=True,
-                                   condition_on_previous_text=False, vad_filter=False,
-                                   initial_prompt=PROMPT_PREFIX + prompt)
-        text = "".join(s.text for s in segs).strip()
-        return "" if self._bad_text(text) else text
+        audio = self._gain(audio)
+        text = ""
+        # 1ª tentativa com o texto de contexto (ajuda a escrever com kanji); se o Whisper só
+        # repetir o contexto ou alucinar (comum com áudio baixo), tenta de novo sem ele
+        for initial in (PROMPT_PREFIX + prompt, None):
+            segs, _ = model.transcribe(audio, language="ja", beam_size=1, without_timestamps=True,
+                                       condition_on_previous_text=False, vad_filter=False,
+                                       initial_prompt=initial)
+            text = "".join(s.text for s in segs).strip()
+            if not self._bad_text(text):
+                return text
+        return ""
+
+    def _whisper_words(self, model, audio, start, initial_prompt):
+        segs, _ = model.transcribe(
+            audio, language="ja", beam_size=max(1, int(self.settings.beam_size)),
+            word_timestamps=True, condition_on_previous_text=False, vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 300, "threshold": 0.35},
+            initial_prompt=initial_prompt, no_speech_threshold=0.6,
+        )
+        words = []
+        breaks = set()     # fins de segmento do Whisper = fins de frase prováveis
+        for s in segs:
+            if s.no_speech_prob > 0.8 and s.avg_logprob < -1.0:
+                continue
+            for w in (s.words or []):
+                words.append((w.word, start + w.start, start + w.end))
+            if words:
+                breaks.add(len(words) - 1)
+        return words, breaks
 
     def _transcribe_final(self, model, audio, start, prompt) -> list[dict]:
+        audio = self._gain(audio)
         try:
-            segs, _ = model.transcribe(
-                audio, language="ja", beam_size=max(1, int(self.settings.beam_size)),
-                word_timestamps=True, condition_on_previous_text=False, vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 300}, initial_prompt=PROMPT_PREFIX + prompt,
-                no_speech_threshold=0.6,
-            )
-            words = []
-            breaks = set()     # fins de segmento do Whisper = fins de frase prováveis
-            for s in segs:
-                if s.no_speech_prob > 0.8 and s.avg_logprob < -1.0:
-                    continue
-                for w in (s.words or []):
-                    words.append((w.word, start + w.start, start + w.end))
-                if words:
-                    breaks.add(len(words) - 1)
+            words, breaks = self._whisper_words(model, audio, start, PROMPT_PREFIX + prompt)
+            first = "".join(w[0] for w in words)
+            if self._bad_text(first):
+                # só repetiu o texto de contexto ou alucinou (áudio baixo): tenta sem o contexto
+                log.info("transcrição descartada (%r); tentando sem o texto de contexto", first)
+                words, breaks = self._whisper_words(model, audio, start, None)
         except Exception:
             log.exception("falha na transcrição")
             return []
@@ -406,6 +468,13 @@ class Engine(QObject):
             nxt = tokens[n + 1] if n + 1 < len(tokens) else None
             brk = t.pop("_br", False) and not (nxt and nxt.get("p") in japanese.PUNCT_POS)
             if t["s"] in SENTENCE_END or brk:
+                # não divide no meio de uma frase ("そんな山奥で。" + "同窓会なんて…"): o Whisper
+                # põe "。" e quebra segmentos em qualquer pausa; ？！ sempre encerram
+                if (nxt is not None and t["s"] not in ("？", "！", "?", "!")
+                        and japanese.looks_incomplete("".join(x["s"] for x in cur))):
+                    if t["s"] in ("。", "."):        # "そんな山奥で。同窓会…" → "そんな山奥で、同窓会…"
+                        t["s"] = t["k"] = t["r"] = "、" if t["s"] == "。" else ","
+                    continue
                 groups.append(cur)
                 cur = []
         if cur:

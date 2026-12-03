@@ -189,6 +189,37 @@ def kanjify(tokens: list[dict], dictionary) -> bool:
     return changed
 
 
+def looks_incomplete(text: str) -> bool:
+    """True se a frase parece cortada no meio: termina em vírgula, numa partícula que não encerra
+    frase (に, の, を, て, が…) ou num verbo/adjetivo em forma de ligação (過ぎ, 食べ…).
+    Frases que terminam em 。？！ ou em partícula final (ね, よ, か…) contam como completas."""
+    t = text.strip()
+    if not t:
+        return False
+    if t[-1] in "！？!?♪":
+        return False
+    # o Whisper põe "。" no fim de qualquer pedaço, até no meio de uma frase ("そんな山奥で。"):
+    # não confiar nele — olhar a palavra antes
+    t = t.rstrip("。…. ")
+    if not t:
+        return False
+    if t[-1] in "、,":
+        return True
+    _init()
+    with _lock:
+        words = [w for w in _tagger(t) if (getattr(w.feature, "pos1", "") or "") not in PUNCT_POS]
+    if not words:
+        return False
+    f = words[-1].feature
+    pos1, pos2 = getattr(f, "pos1", ""), getattr(f, "pos2", "")
+    if pos1 == "助詞":
+        return pos2 != "終助詞"
+    cform = getattr(f, "cForm", "") or ""
+    if pos1 in ("動詞", "形容詞", "助動詞") and cform.startswith(("連用形", "仮定形", "未然形")):
+        return True
+    return pos1 in ("接続詞", "接頭辞", "連体詞")
+
+
 def count_words(tokens: list[dict]) -> int:
     return sum(1 for t in tokens if t.get("p") not in PUNCT_POS and t.get("s", "").strip())
 

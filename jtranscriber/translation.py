@@ -123,7 +123,7 @@ class NLLB:
         return out
 
 
-_SENT_JA = re.compile(r"[。！？!?]")
+_SENT_JA = re.compile(r"[。！？!?…]")
 _SENT_OUT = re.compile(r"(?<=[.!?…])\s+")
 # abreviações que terminam em ponto mas não encerram a frase (Sr. Miller, Dra. Tanaka, Mr. Smith…)
 _ABBREV = {
@@ -149,13 +149,32 @@ def _split_sentences(text: str) -> list[str]:
 
 def _trim_extra(src: str, out: str) -> str:
     """Remove frases inventadas: a tradução não deve ter mais frases que o original."""
-    n_src = max(1, len(_SENT_JA.findall(src.rstrip("。！？!?"))) + 1)
+    # "…" no meio também separa frases (だろうけど…関係ねえ!): sem contar, a 2ª frase seria cortada
+    n_src = max(1, len(_SENT_JA.findall(re.sub(r"[…‥]+|\.{3,}", "…", src).rstrip("。！？!?…"))) + 1)
     out = re.sub(r"^[-–—]\s*", "", out)
     parts = _split_sentences(out)
     if len(parts) > n_src:
         out = " ".join(parts[:n_src])
     out = re.sub(r"\b(\w+)(?:[,\s]+\1\b)+", r"\1", out, flags=re.I)  # "Sim, sim, sim" → "Sim"
     return re.sub(r"\s+[-–—]\s*$", "", out).strip()
+
+
+_UTTERANCE_END = re.compile(r"(?<=[かねよなわぞさ][、,])")
+
+
+def split_ja_utterances(text: str) -> list[str]:
+    """Divide em falas: uma partícula final (か, ね, よ…) seguida de vírgula encerra uma fala.
+    Partes muito curtas ficam junto da anterior."""
+    parts = [p.strip() for p in _UTTERANCE_END.split(text) if p.strip()]
+    out: list[str] = []
+    for p in parts:
+        if out and len(p.rstrip("、,。！？!?")) < 3:
+            out[-1] += p
+        else:
+            out.append(p)
+    if len(out) > 1:   # vírgula no fim de uma fala vira ponto, para o tradutor tratá-la como frase
+        out = [re.sub(r"[、,]$", "？" if p.rstrip("、,").endswith("か") else "。", p) for p in out]
+    return out or [text]
 
 
 # ====================================================================== interface usada pelo app
@@ -206,13 +225,25 @@ class Translator:
     def translate(self, text: str, lang: str, cache: dict | None = None) -> str:
         if cache is not None and lang in cache:
             return cache[lang]
-        out = self.nllb.translate([text], "ja", lang)[0]
+        out = self.translate_batch([text], lang)[0]
         if cache is not None:
             cache[lang] = out
         return out
 
     def translate_batch(self, texts: list[str], lang: str) -> list[str]:
-        return self.nllb.translate(texts, "ja", lang)
+        """Traduz frases em japonês. Falas curtas emendadas por vírgula (そうなんですか、楽しみですね)
+        são traduzidas separadamente e juntadas: juntas, o NLLB costuma se perder."""
+        pieces, owners = [], []
+        for i, text in enumerate(texts):
+            for part in split_ja_utterances(text):
+                pieces.append(part)
+                owners.append(i)
+        outs = self.nllb.translate(pieces, "ja", lang) if pieces else []
+        joined = [[] for _ in texts]
+        for i, o in zip(owners, outs):
+            if o:
+                joined[i].append(o)
+        return [" ".join(parts) for parts in joined]
 
     def can_translate_from_en(self, lang: str) -> bool:
         return lang == "en" or self.is_available(lang)
