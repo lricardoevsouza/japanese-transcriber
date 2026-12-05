@@ -97,8 +97,10 @@ def selftest() -> int:
         check("ajudante de áudio", MacSystemAudio.helper_path)
     if sys.platform == "win32":
         check("pyaudiowpatch", lambda: __import__("pyaudiowpatch").__version__)
+    check("PyAV (áudio/vídeo anexado)", lambda: __import__("av").__version__)
     from PySide6.QtWidgets import QApplication
     check("Qt", lambda: QApplication.__module__)
+    check("Qt Multimedia (vídeo)", lambda: __import__("PySide6.QtMultimedia", fromlist=["x"]).QMediaPlayer.__name__)
     out("SELFTEST " + ("OK" if ok else "FALHOU"))
     (sub("logs") / "selftest.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return 0 if ok else 1

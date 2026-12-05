@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import queue
 import re
+import shutil
 import threading
 import time
 import traceback
@@ -19,6 +20,7 @@ from .audio import SAMPLE_RATE
 from .audio.capture import make_source
 from .config import Settings
 from . import models
+from .audio.wavfile import read_wav
 from .sessions import Session
 from .translation import Translator
 from .i18n import t
@@ -43,9 +45,16 @@ SENTENCE_END = {"。", "！", "？", "!", "?", "…"}
 END_SILENCE_S = 0.6        # pausa que encerra uma frase
 KEEP_SILENCE_S = 1.0       # silêncio mantido na gravação (o resto é descartado)
 PARTIAL_EVERY_S = 1.0
+FILE_CHUNK_S = 20.0        # arquivos anexados: trechos de fala de até ~20 s, cortados nas pausas
+FILE_GAP_S = 1.5           # pausa que sempre separa trechos de arquivo
 # Texto de contexto em japonês natural (com kanji e pontuação): o Whisper imita o estilo do prompt,
 # o que reduz frases inteiras em hiragana e números por extenso.
 PROMPT_PREFIX = "以下は、日本語の会話の書き起こしです。"
+
+
+def _mmss(sec: float) -> str:
+    sec = int(sec)
+    return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60:02d}:{sec % 60:02d}"
 
 
 class Engine(QObject):
@@ -59,6 +68,8 @@ class Engine(QObject):
     error = Signal(str)
     state_changed = Signal(bool)          # ouvindo?
     reprocessed = Signal(str)             # session_id
+    file_progress = Signal(str, float, str)   # session_id, fração (−1 = indeterminado), mensagem
+    file_state = Signal(str, bool)        # session_id, transcrevendo arquivo?
 
     def __init__(self, settings: Settings, translator: Translator, dictionary=None):
         super().__init__()
@@ -76,6 +87,9 @@ class Engine(QObject):
         self._asr_thread = None
         self._partial_slot = None          # (session, texto) mais recente a traduzir provisoriamente
         self._partial_lock = threading.Lock()
+        self._file_session: Session | None = None   # arquivo sendo transcrito
+        self._file_stop = False
+        self._file_thread = None
         threading.Thread(target=self._translate_loop, daemon=True).start()
 
     # ------------------------------------------------------------------ modelo
@@ -124,7 +138,7 @@ class Engine(QObject):
 
     def start(self, session: Session):
         """Carrega o modelo (se preciso), abre a captura e começa a transcrever — tudo em segundo plano."""
-        if self._running:
+        if self.busy:
             return
         self._session = session
         self._running = True
@@ -195,6 +209,118 @@ class Engine(QObject):
         self.error.emit(msg)
         if self._running:
             self.stop()
+
+    # ------------------------------------------------------------------ arquivos anexados
+    @property
+    def file_session(self) -> Session | None:
+        return self._file_session
+
+    @property
+    def busy(self) -> bool:
+        return self._running or self._file_session is not None
+
+    def transcribe_file(self, session: Session, source: str | None = None):
+        """Anexa um arquivo de áudio/vídeo (se `source`) e transcreve todo o áudio, do ponto onde
+        parou (meta transcribed_to). Os segmentos aparecem aos poucos, como ao ouvir."""
+        if self.busy:
+            return
+        self._file_session = session
+        self._file_stop = False
+        self.file_state.emit(session.id, True)
+        self._file_thread = threading.Thread(target=self._file_job, args=(session, source), daemon=True)
+        self._file_thread.start()
+
+    def stop_file(self):
+        self._file_stop = True
+
+    def _file_job(self, session: Session, source: str | None):
+        sid = session.id
+        try:
+            if source:
+                self._attach(session, source)
+            if self._file_stop:
+                return
+            model = self._get_model()
+            self._warm_translator()
+            audio = read_wav(session.audio_path)
+            self._transcribe_audio(model, session, audio)
+        except Exception as e:
+            log.exception("transcrição de arquivo")
+            self.error.emit(t("Falha ao processar o arquivo:\n{msg}", msg=e))
+        finally:
+            session.compact()
+            self._file_session = None
+            self.stats.emit(sid, session.duration, session.words)
+            self.file_state.emit(sid, False)
+
+    def _attach(self, session: Session, source: str):
+        from pathlib import Path
+        from .audio.decode import decode_file
+        src = Path(source)
+        meta = {"source_name": src.name}
+        if session.kind == "video":
+            self.file_progress.emit(session.id, -1, t("Copiando o vídeo para a sessão…"))
+            dst = session.path / ("video" + src.suffix.lower())
+            shutil.copyfile(src, dst)
+            meta["video_file"] = dst.name
+        self.file_progress.emit(session.id, -1, t("Extraindo o áudio…"))
+        audio = decode_file(str(src), lambda f: self.file_progress.emit(
+            session.id, f, t("Extraindo o áudio… {pct}%", pct=int(f * 100))))
+        if len(audio) == 0:
+            raise RuntimeError(t("O arquivo não tem áudio."))
+        session.write_full_audio(audio.astype(np.float32))
+        session.set_meta(**meta, transcribed_to=0.0, transcription_done=False)
+        self.stats.emit(session.id, session.duration, session.words)
+
+    @staticmethod
+    def _speech_chunks(audio: np.ndarray, start_s: float) -> list[tuple[int, int]]:
+        """Divide o áudio em trechos de fala (VAD), juntando falas próximas em blocos de até
+        FILE_CHUNK_S e cortando nas pausas — cada bloco vira uma chamada ao Whisper."""
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        first = int(start_s * SAMPLE_RATE)
+        regions = get_speech_timestamps(Engine._gain(audio[first:]), VadOptions(
+            threshold=0.35, min_silence_duration_ms=300, speech_pad_ms=200))
+        chunks: list[list[int]] = []
+        for r in regions:
+            a, b = r["start"] + first, r["end"] + first
+            if chunks and (b - chunks[-1][0] <= FILE_CHUNK_S * SAMPLE_RATE
+                           and a - chunks[-1][1] < FILE_GAP_S * SAMPLE_RATE):
+                chunks[-1][1] = b
+            else:
+                chunks.append([a, b])
+        out = []
+        for a, b in chunks:     # fala contínua muito longa: corta em pedaços
+            while b - a > FILE_CHUNK_S * 1.5 * SAMPLE_RATE:
+                out.append((a, a + int(FILE_CHUNK_S * SAMPLE_RATE)))
+                a += int(FILE_CHUNK_S * SAMPLE_RATE)
+            out.append((a, b))
+        return out
+
+    def _transcribe_audio(self, model, session: Session, audio: np.ndarray):
+        total = len(audio) / SAMPLE_RATE
+        start_s = session.transcribed_to
+        self.file_progress.emit(session.id, -1, t("Procurando trechos com fala…"))
+        chunks = self._speech_chunks(audio, start_s)
+        prompt = session.segments[-1]["text"][-60:] if session.segments else ""
+        for a, b in chunks:
+            if self._file_stop:
+                self.file_progress.emit(session.id, start_s / max(total, 1e-6), t("Transcrição pausada."))
+                return
+            self.file_progress.emit(session.id, a / SAMPLE_RATE / max(total, 1e-6),
+                                    t("Transcrevendo… {pos} de {total}", pos=_mmss(a / SAMPLE_RATE),
+                                      total=_mmss(total)))
+            segs = self._transcribe_final(model, audio[a:b], a / SAMPLE_RATE, prompt)
+            for seg in segs:
+                seg = session.add_segment(seg)
+                prompt = seg["text"][-60:]
+                self.segment_added.emit(session.id, seg)
+                self._tr_q.put((session, seg))
+            start_s = b / SAMPLE_RATE
+            session.set_meta(transcribed_to=start_s)
+            self.stats.emit(session.id, session.duration, session.words)
+        session.set_meta(transcribed_to=total, transcription_done=True)
+        self.file_progress.emit(session.id, 1.0, t("Transcrição concluída."))
+        self.status.emit(t("Transcrição concluída."))
 
     # ------------------------------------------------------------------ ASR
     def _asr_loop(self, model, session: Session, offset: float, q: queue.Queue):

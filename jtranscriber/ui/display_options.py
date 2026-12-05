@@ -5,6 +5,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from ..i18n import t
+from .flow_layout import FlowLayout
 from ..translation import Translator, lang_name
 
 DOWNLOAD_MORE = "__more__"
@@ -42,9 +43,9 @@ class DisplayOptions(QWidget):
             lay.addWidget(self.cb_tr, 1, 1)
             lay.addWidget(self.lang, 2, 0, 1, 2)
         else:
-            lay = QHBoxLayout(self)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.setSpacing(6)
+            # chips, idioma e botões extras lado a lado, quebrando linha quando falta espaço
+            lay = FlowLayout(self, h_spacing=6, v_spacing=8)
+            self._flow = lay
             if title:
                 lbl = QLabel(title)
                 lbl.setObjectName("muted")
@@ -52,10 +53,21 @@ class DisplayOptions(QWidget):
             for cb in boxes:
                 cb.setObjectName("chip")
                 lay.addWidget(cb)
-            lay.addSpacing(4)
             lay.addWidget(self.lang)
+            lay.start_group(self.lang)      # idioma e botões nunca dividem a linha com os chips
         self._lang = lang
         self.lang.setEnabled(tr)
+
+    def set_extras(self, on: bool, extras: tuple[QWidget, ...] = ()):
+        """Mostra `extras` (ex.: botões Reprocessar e Mostrar no computador, das sessões de vídeo) depois do
+        idioma. Como tudo fica num layout que quebra linha, eles passam para baixo só quando falta espaço."""
+        if not hasattr(self, "_flow"):
+            return
+        for w in extras:
+            if self._flow.indexOf(w) < 0:
+                self._flow.addWidget(w)
+            w.setVisible(on)
+        self._flow.invalidate()
 
     # ------------------------------------------------------------------ estado
     def values(self) -> dict:

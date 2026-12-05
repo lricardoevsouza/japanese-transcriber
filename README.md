@@ -3,7 +3,8 @@
 > **Status:** em desenvolvimento. A versão Windows foi implementada, porém ainda não foi testada em uma
 > máquina Windows real.
 
-Ouve o áudio do computador (vídeos, anime, podcasts, chamadas…) e transcreve o japonês em tempo real:
+Ouve o áudio do computador (vídeos, anime, podcasts, chamadas…) e transcreve o japonês em tempo real —
+ou transcreve um **arquivo de áudio ou vídeo** que você anexar:
 
 - **Japonês** (com kanji) · **Kana** (hiragana/katakana) · **Romaji** · **Tradução** — exiba qualquer combinação,
   com configurações **independentes** para a legenda flutuante (cartão "Legenda flutuante") e para o texto da
@@ -11,6 +12,20 @@ Ouve o áudio do computador (vídeos, anime, podcasts, chamadas…) e transcreve
 - Tradução **offline** direto do japonês (NLLB-200, ~620 MB, um download para ~50 idiomas na lista).
   Obs.: o português do NLLB tende ao de Portugal.
 - **Legenda flutuante** sobre qualquer janela, enquanto você assiste.
+- **Três tipos de sessão** (escolhidos em **+ Nova**):
+  - **Ouvir áudio** — transcreve em tempo real o que toca no computador (cartões *Captura*, *Legenda flutuante* e
+    *Áudio da sessão* à direita). Depois, ao reproduzir o áudio gravado, a legenda flutuante acompanha a frase falada.
+  - **Anexar áudio** — transcreve um arquivo inteiro (mp3, m4a, wav, flac, ogg…). O arquivo é anexado uma única vez:
+    para usar outro, crie uma nova sessão.
+    A **legenda flutuante** também está disponível: ao tocar o áudio da sessão, ela mostra a frase que está sendo
+    falada, para acompanhar em outra janela.
+  - **Anexar vídeo** — transcreve o áudio de um vídeo (mp4, mkv, mov, webm…) e o reproduz no próprio app: o vídeo
+    ocupa o centro da janela e o texto fica à direita (~1/3 da tela), com a palavra falada destacada enquanto o
+    vídeo toca. O vídeo é copiado para a pasta da sessão (o arquivo original não é alterado).
+    Ao lado do idioma ficam **Reprocessar** (refaz a análise do texto e a tradução) e o ícone de pasta, que abre a
+    pasta da sessão com o vídeo selecionado. Se faltar espaço, os botões passam para a linha de baixo.
+- A transcrição de arquivos aparece aos poucos, com barra de progresso; pode ser **pausada** e continuada depois
+  (inclusive após fechar o app).
 - **Sessões** salvas com texto + áudio, contador de tempo escutado e de palavras em japonês.
 - Clique em qualquer palavra para ver **significado, leitura, conjugação e kanji** no idioma escolhido (JMdict/KANJIDIC2 offline).
 - Palavras que o Whisper escreve só em kana ganham kanji quando é a escrita usual (けさ → 今朝); sessões antigas podem ser atualizadas com **Reprocessar texto e tradução**.
@@ -31,7 +46,9 @@ O executável é gerado com `./run.sh build` (macOS) ou pelo GitHub Actions (Win
 
 **Primeiro uso**
 
-1. Clique em **Ouvir** (cartão "Captura"). Na primeira vez o app baixa o modelo de transcrição, com barra de progresso (*small* ≈ 480 MB).
+1. Clique em **+ Nova** e escolha **Ouvir áudio**, **Anexar áudio** ou **Anexar vídeo**. Em *Ouvir áudio*, clique em
+   **Ouvir** (cartão "Captura"); nos outros, escolha o arquivo (no vídeo, também dá para arrastá-lo para a janela).
+   Na primeira vez o app baixa o modelo de transcrição, com barra de progresso (*small* ≈ 480 MB).
 2. **macOS:** o sistema pede a permissão **Gravação de Tela e Áudio do Sistema** — permita e reabra o app.
    (Com a tela bloqueada, o app usa a captura via Core Audio, que pede a permissão *Gravação de Áudio do Sistema*.)
 3. Escolha o idioma da tradução na barra — se o tradutor não estiver instalado, o app oferece o download (~620 MB, uma vez).
@@ -47,6 +64,8 @@ Tudo fica em: macOS `~/Library/Application Support/JapaneseTranscriber` · Windo
 - Legenda flutuante: arraste para mover, canto inferior direito para redimensionar (ela fica fixa onde você deixar), roda do mouse para o tamanho da fonte, duplo clique para ocultar. Se ela sumir, use ⚙ → Aparência → Recentralizar legenda.
 - Ctrl + roda do mouse muda o tamanho do texto da sessão; Espaço toca/pausa (a reprodução fica bloqueada
   enquanto o app está gravando).
+- O ícone ao lado de cada sessão na lista mostra o tipo (microfone, arquivo de áudio ou vídeo).
+- Arraste as sessões na lista para reordená-las (a ordem fica salva; sessões novas entram no topo).
 - Para renomear ou excluir uma sessão, passe o mouse sobre ela na lista. Para apagar todas, use **Excluir todas as sessões** no rodapé da lista.
 - Os ícones de painel ao lado do título escondem a lista de sessões (⌘B / Ctrl+B) e o painel da direita
   (⌘⌥B / Ctrl+Alt+B); a seta de cada cartão da direita o minimiza.
@@ -86,6 +105,9 @@ O medidor verde do cartão "Captura" (**Nível do áudio**) mostra se o áudio e
 
 ## Como funciona
 
+Arquivos anexados: o áudio é extraído com PyAV (FFmpeg), dividido em trechos de fala (Silero VAD) e passa pela
+mesma transcrição, análise e tradução; o vídeo é reproduzido com Qt Multimedia.
+
 ```
 áudio do sistema ──► segmentação por pausas ──► Whisper (faster-whisper) ──► frases com tempo por palavra
  macOS: ScreenCaptureKit / Core Audio Tap         texto provisório a cada ~1 s      │
@@ -98,17 +120,19 @@ O medidor verde do cartão "Captura" (**Nível do áudio**) mostra se o áudio e
 | Pasta | Conteúdo |
 |---|---|
 | `jtranscriber/engine.py` | captura → segmentação → transcrição → tradução (threads) |
-| `jtranscriber/audio/` | captura por SO, WAV contínuo, reprodutor |
+| `jtranscriber/audio/` | captura por SO, WAV contínuo, reprodutor, extração do áudio de arquivos (`decode.py`) |
 | `jtranscriber/japanese.py` | tokenização, kana, romaji, alinhamento de tempo |
 | `jtranscriber/translation.py` | tradutor NLLB-200 (download e uso com CTranslate2) |
 | `jtranscriber/dictionary.py` | JMdict + KANJIDIC2 → SQLite |
 | `jtranscriber/sessions.py` | sessões em disco |
 | `jtranscriber/ui/` | janela principal, texto clicável, legenda, popup, configurações |
+| `jtranscriber/ui/media_widgets.py` | escolha do tipo de sessão, área e reprodutor de vídeo, progresso da transcrição |
 | `jtranscriber/ui/theme.py`, `icons.py` | tema claro/escuro (cores e folha de estilo) e ícones |
 | `jtranscriber/i18n.py`, `_i18n_en.py` | idioma da interface (português / inglês) |
 | `native/macos/jt_audiocap.swift` | ajudante de captura do áudio do sistema no macOS |
 
-Silêncios longos não são gravados: o contador de tempo mostra o áudio realmente escutado.
+Ao ouvir, silêncios longos não são gravados: o contador de tempo mostra o áudio realmente escutado. Em arquivos
+anexados o áudio é guardado inteiro, para os tempos do texto baterem com o vídeo.
 
 ## Créditos e licenças de terceiros
 
@@ -121,4 +145,5 @@ O app baixa estes componentes na primeira vez que são usados; cada um tem sua p
 | [JMdict / KANJIDIC2](https://www.edrdg.org/) via [jmdict-simplified](https://github.com/scriptin/jmdict-simplified) | dicionário | CC BY-SA 4.0 (EDRDG) |
 | [UniDic](https://clrd.ninjal.ac.jp/unidic/) (unidic-lite) + [fugashi](https://github.com/polm/fugashi) | análise do japonês | BSD / MIT |
 | [cutlet](https://github.com/polm/cutlet) | romaji | MIT |
-| [Qt for Python (PySide6)](https://doc.qt.io/qtforpython/) | interface | LGPL v3 |
+| [Qt for Python (PySide6)](https://doc.qt.io/qtforpython/) + Qt Multimedia | interface e reprodução de vídeo | LGPL v3 |
+| [PyAV](https://github.com/PyAV-Org/PyAV) / [FFmpeg](https://ffmpeg.org/) | extração do áudio de arquivos | BSD / LGPL |

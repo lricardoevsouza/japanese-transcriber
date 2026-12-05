@@ -154,6 +154,8 @@ QPushButton#round {{ border-radius: 20px; min-width: 40px; max-width: 40px; min-
                      padding: 0; }}
 QPushButton#ghost, QToolButton#ghost {{ background: transparent; border: none; border-radius: 8px; padding: 5px; }}
 QPushButton#ghost:hover, QToolButton#ghost:hover {{ background: {tk.hover}; }}
+QPushButton#kindButton {{ text-align: left; padding: 8px 12px; border-radius: 10px; }}
+QPushButton#kindButton:hover {{ background: {tk.hover}; }}
 QPushButton#rowButton {{ text-align: left; padding: 8px 10px; border-radius: 9px; }}
 
 /* ---------- chips (opções de exibição) */

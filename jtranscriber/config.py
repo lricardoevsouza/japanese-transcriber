@@ -47,7 +47,8 @@ class Settings:
     window_geometry: str = ""
     show_sidebar: bool = True             # painel de sessões (esquerda)
     show_right_panel: bool = True         # painel de cartões (direita)
-    collapsed_cards: list = field(default_factory=list)   # cartões minimizados: capture, overlay, audio
+    collapsed_cards: list = field(default_factory=list)
+    session_order: list = field(default_factory=list)     # ordem manual da lista de sessões (ids)   # cartões minimizados: capture, overlay, audio
     transcript_font: int = 16
 
     _lock = threading.Lock()

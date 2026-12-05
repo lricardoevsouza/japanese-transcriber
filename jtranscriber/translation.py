@@ -151,6 +151,8 @@ def _trim_extra(src: str, out: str) -> str:
     """Remove frases inventadas: a tradução não deve ter mais frases que o original."""
     # "…" no meio também separa frases (だろうけど…関係ねえ!): sem contar, a 2ª frase seria cortada
     n_src = max(1, len(_SENT_JA.findall(re.sub(r"[…‥]+|\.{3,}", "…", src).rstrip("。！？!?…"))) + 1)
+    # cada vírgula pode virar uma frase na tradução ("その名も、万能鍵だ。" → "That's the name. It's the key…")
+    n_src += len(re.findall(r"[、,]", src))
     out = re.sub(r"^[-–—]\s*", "", out)
     parts = _split_sentences(out)
     if len(parts) > n_src:
@@ -159,7 +161,9 @@ def _trim_extra(src: str, out: str) -> str:
     return re.sub(r"\s+[-–—]\s*$", "", out).strip()
 
 
-_UTTERANCE_END = re.compile(r"(?<=[かねよなわぞさ][、,])")
+# fim de fala seguido de vírgula: partícula final (か, ね, よ…) ou "し" de enumeração/motivo depois de um
+# predicado (必要だし、 / 高いし、 / ありますし、) — juntas, o NLLB costuma ignorar a 2ª fala
+_UTTERANCE_END = re.compile(r"(?<=[かねよなわぞさ][、,])|(?<=[だでたいるすくうつ]し[、,])")
 
 
 def split_ja_utterances(text: str) -> list[str]:

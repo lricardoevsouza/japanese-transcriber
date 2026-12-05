@@ -6,10 +6,10 @@ import sys
 from datetime import datetime
 
 from PySide6.QtCore import QByteArray, QProcess, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence
+from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QTabWidget,
+    QFileDialog, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -26,6 +26,9 @@ from ..translation import Translator, lang_name
 from . import theme
 from .display_options import DisplayOptions
 from .icons import icon
+from .media_widgets import (
+    AUDIO_FILTER, KIND_ICON, VIDEO_FILTER, FileProgress, NewSessionDialog, VideoPanel, VideoPlayer,
+)
 from .overlay import Overlay
 from .settings_dialog import TAB_TRANSLATION, SettingsDialog
 from .tasks import run_with_dialog
@@ -66,7 +69,7 @@ class SessionItem(QWidget):
         lay.setContentsMargins(10, 8, 6, 8)
         lay.setSpacing(10)
         self.dot = QLabel("●")
-        self.dot.setFixedWidth(10)
+        self.dot.setFixedWidth(14)
         self.title = label("", "itemTitle")
         self.sub = label("", "itemSub")
         col = QVBoxLayout()
@@ -112,16 +115,24 @@ class SessionItem(QWidget):
         self._show_actions(False)
         super().leaveEvent(e)
 
-    def set(self, s: Session, live: bool):
+    def set(self, s: Session, live: bool, extra: str = ""):
         tk = theme.current()
         self.title.setText(s.name)
         if live:
             self.sub.setText(t("Gravando") + f" · {fmt_time(s.duration)}")
+        elif extra:
+            self.sub.setText(extra)
         else:
             created = datetime.fromtimestamp(s.meta.get("created", 0)).strftime(t("%d/%m %H:%M"))
             self.sub.setText(f"{created} · {fmt_time(s.duration)}")
         self.setToolTip(f"{s.name}\n{fmt_time(s.duration)} · {s.words} {t('palavras')}")
-        self.dot.setStyleSheet(f"color: {tk.red if live else tk.faint}; font-size: 9px;")
+        if live:
+            self.dot.setPixmap(QPixmap())
+            self.dot.setText("●")
+            self.dot.setStyleSheet(f"color: {tk.red}; font-size: 9px;")
+        else:   # ícone do tipo de sessão: microfone, arquivo de áudio ou vídeo
+            self.dot.setStyleSheet("")
+            self.dot.setPixmap(icon(KIND_ICON.get(s.kind, "mic"), tk.faint, 13).pixmap(13, 13))
 
 
 class MainWindow(QMainWindow):
@@ -137,7 +148,12 @@ class MainWindow(QMainWindow):
             pass
         self.dictionary = Dictionary()
         self.engine = Engine(self.settings, self.translator, self.dictionary)
-        self.player = Player()
+        self.audio_player = Player()
+        self.player = self.audio_player          # trocado pelo reprodutor de vídeo em sessões de vídeo
+        self._file_frac: dict[str, float] = {}   # progresso da transcrição de arquivos, por sessão
+        self._file_msg: dict[str, str] = {}
+        self._layout_kind: str | None = "listen"
+        self._ov_seg: int | None = None          # frase mostrada na legenda durante a reprodução
         self.session: Session | None = None       # sessão exibida
         self.sessions: dict[str, Session] = {}
         self._icons: list[tuple] = []             # (botão, ícone, papel da cor) para trocar de tema
@@ -172,6 +188,8 @@ class MainWindow(QMainWindow):
         e.error.connect(self._on_error)
         e.state_changed.connect(self._on_state)
         e.reprocessed.connect(self._after_reprocess)
+        e.file_progress.connect(self._on_file_progress)
+        e.file_state.connect(self._on_file_state)
 
         self.play_timer = QTimer(self)
         self.play_timer.setInterval(40)
@@ -202,10 +220,18 @@ class MainWindow(QMainWindow):
         self.sidebar = self._build_sidebar()
         h.addWidget(self.sidebar)
         h.addWidget(self._build_main(), 1)
-        self.right_panel = self._build_right()
+        # painel da direita: cartões (sessões de ouvir/áudio) ou o texto da sessão (sessões de vídeo)
+        self.right_panel = QWidget()
+        self.right_panel.setObjectName("rightPanel")
+        self.right_layout = QVBoxLayout(self.right_panel)
+        self.right_layout.setContentsMargins(0, 0, 0, 0)
+        self.right_layout.setSpacing(12)
+        self.cards_panel = self._build_right()
+        self.right_layout.addWidget(self.cards_panel)
         h.addWidget(self.right_panel)
         self.setCentralWidget(root)
-        self._apply_panels()
+        self.video_player = VideoPlayer(self.video_panel.video)
+        self._apply_layout(None)
 
     # ---- painéis laterais e cartões minimizáveis
     def _toggle_panel(self, which: str):
@@ -216,12 +242,59 @@ class MainWindow(QMainWindow):
 
     def _apply_panels(self):
         s = self.settings
+        has_right = self._layout_kind is not None
+        right = s.show_right_panel and has_right
         self.sidebar.setVisible(s.show_sidebar)
-        self.right_panel.setVisible(s.show_right_panel)
-        self.main_layout.setContentsMargins(20, 16, 12 if s.show_right_panel else 20, 14)
+        self.right_panel.setVisible(right)
+        self.btn_right.setVisible(has_right)
+        self.main_layout.setContentsMargins(20, 16, 12 if right else 20, 14)
         self.btn_left.setToolTip(t("Esconder sessões") if s.show_sidebar else t("Mostrar sessões"))
         self.btn_right.setToolTip(t("Esconder painel da direita") if s.show_right_panel
                                   else t("Mostrar painel da direita"))
+
+    def _apply_layout(self, kind: str | None):
+        """Monta a tela conforme o tipo da sessão aberta:
+        ouvir → cartões Captura/Legenda/Áudio à direita; áudio anexado → cartão do arquivo à direita;
+        vídeo → vídeo grande no meio e o texto da sessão à direita (~1/3 da janela)."""
+        self._layout_kind = kind
+        video = kind == "video"
+        self.card_capture.setVisible(kind == "listen")
+        self.card_overlay.setVisible(kind in ("listen", "audio"))
+        self.card_file.setVisible(kind == "audio")
+        self.card_session_audio.setVisible(kind in ("listen", "audio"))
+        self.video_panel.setVisible(video)
+        self.sess_opts.set_extras(video, (self.btn_reprocess_video, self.btn_reveal_video))
+        tx = self.tx_column
+        in_right = tx.parentWidget() is self.right_panel
+        if video and not in_right:
+            self.main_layout.removeWidget(tx)
+            self.right_layout.addWidget(tx, 1)
+            self.cards_panel.hide()
+            self.tx_layout.removeWidget(self.playbar)
+            self.video_panel.controls.addWidget(self.playbar)
+            self.play_divider.hide()
+        elif not video and in_right:
+            self.right_layout.removeWidget(tx)
+            self.main_layout.addWidget(tx, 1)
+            self.cards_panel.show()
+            self.video_panel.controls.removeWidget(self.playbar)
+            self.tx_layout.insertWidget(0, self.playbar)
+            self.play_divider.show()
+        # o texto à direita começa alinhado com o cartão do vídeo (abaixo do título)
+        self.right_layout.setContentsMargins(4, 68, 16, 14) if video else self.right_layout.setContentsMargins(0, 0, 0, 0)
+        self._fit_right_width()
+        self._apply_panels()
+
+    def _fit_right_width(self):
+        if self._layout_kind == "video":
+            self.right_panel.setFixedWidth(max(340, self.width() // 3))
+        else:
+            self.right_panel.setFixedWidth(300)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "right_panel"):
+            self._fit_right_width()
 
     def _card_header(self, key: str, cl: QVBoxLayout, title: str) -> tuple[QHBoxLayout, QVBoxLayout]:
         """Cabeçalho de cartão com seta para minimizar. Retorna (linha do cabeçalho, layout do corpo);
@@ -306,7 +379,7 @@ class MainWindow(QMainWindow):
         b_new = QPushButton(t("Nova"))
         b_new.setToolTip(t("Criar uma nova sessão"))
         self._set_icon(b_new, "plus", size=14)
-        b_new.clicked.connect(self._new_session)
+        b_new.clicked.connect(lambda: self._new_session())
         sec.addWidget(b_new)
         v.addLayout(sec)
 
@@ -314,6 +387,10 @@ class MainWindow(QMainWindow):
         self.session_list.setObjectName("sessions")
         self.session_list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.session_list.currentItemChanged.connect(self._session_selected)
+        # arrastar e soltar para reordenar as sessões
+        self.session_list.setDragDropMode(QListWidget.InternalMove)
+        self.session_list.setDefaultDropAction(Qt.MoveAction)
+        self.session_list.model().rowsMoved.connect(lambda *_: QTimer.singleShot(0, self._sessions_reordered))
         v.addWidget(self.session_list, 1)
 
         clear_row = QHBoxLayout()
@@ -371,9 +448,24 @@ class MainWindow(QMainWindow):
         head.addWidget(self.btn_right)
         v.addLayout(head)
 
-        # ---- cartão principal: reprodução · opções · texto
+        # ---- vídeo (só em sessões de vídeo)
+        self.video_panel = VideoPanel()
+        self.video_panel.attachRequested.connect(lambda: self._attach_file())
+        self.video_panel.fileDropped.connect(self._attach_file)
+        self.video_panel.progress.stopRequested.connect(self.engine.stop_file)
+        self.video_panel.progress.resumeRequested.connect(self._resume_file)
+        v.addWidget(self.video_panel, 1)
+
+        # ---- coluna do texto: cartão (reprodução · opções · texto) + rodapé
+        self.tx_column = QWidget()
+        tl = QVBoxLayout(self.tx_column)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(12)
         box, cv = card(margins=(20, 14, 20, 10), spacing=10)
-        pb = QHBoxLayout()
+        self.tx_layout = cv
+        self.playbar = QWidget()
+        pb = QHBoxLayout(self.playbar)
+        pb.setContentsMargins(0, 0, 0, 0)
         pb.setSpacing(10)
         self.btn_play = QPushButton()
         self.btn_play.setObjectName("round")
@@ -395,8 +487,9 @@ class MainWindow(QMainWindow):
         pb.addWidget(self.slider, 1)
         pb.addWidget(self.lbl_pos)
         pb.addWidget(self.speed)
-        cv.addLayout(pb)
-        cv.addWidget(divider())
+        cv.addWidget(self.playbar)
+        self.play_divider = divider()
+        cv.addWidget(self.play_divider)
 
         s = self.settings
         orow = QHBoxLayout()
@@ -404,9 +497,21 @@ class MainWindow(QMainWindow):
                                         s.session_show_romaji, s.session_show_translation,
                                         s.session_translation_lang)
         self.sess_opts.setToolTip(t("O que aparece no texto da sessão"))
+        # sessões de vídeo não têm o painel de cartões: o "Reprocessar" fica ao lado do idioma
+        self.btn_reprocess_video = QPushButton(t("Reprocessar"))
+        self.btn_reprocess_video.setToolTip(t("Refaz a análise do texto desta sessão (palavras, kanji, romaji) "
+                                              "e a tradução com o tradutor atual"))
+        self._set_icon(self.btn_reprocess_video, "refresh", "muted", 15)
+        self.btn_reprocess_video.clicked.connect(self._reprocess)
+        self.btn_reprocess_video.hide()
+        self.btn_reveal_video = QPushButton()      # só o ícone da pasta, para caber ao lado do idioma
+        self.btn_reveal_video.setToolTip(t("Mostrar no computador") + " — "
+                                         + t("Abre a pasta da sessão com o arquivo de vídeo selecionado"))
+        self._set_icon(self.btn_reveal_video, "folder", "muted", 16)
+        self.btn_reveal_video.clicked.connect(self._reveal_audio)
+        self.btn_reveal_video.hide()
         self._wire_opts(self.sess_opts)
-        orow.addWidget(self.sess_opts)
-        orow.addStretch(1)
+        orow.addWidget(self.sess_opts, 1)      # ocupa a largura toda: o layout interno quebra linha se preciso
         cv.addLayout(orow)
 
         self.view = TranscriptView()
@@ -419,7 +524,7 @@ class MainWindow(QMainWindow):
                        "ponto · Ctrl+roda do mouse muda o tamanho do texto"), "small")
         hint.setWordWrap(True)
         cv.addWidget(hint)
-        v.addWidget(box, 1)
+        tl.addWidget(box, 1)
 
         # ---- rodapé: contagens e status
         foot = QFrame()
@@ -448,7 +553,8 @@ class MainWindow(QMainWindow):
         self.lbl_status = label("", "small")
         fh.addWidget(self.ic_status)
         fh.addWidget(self.lbl_status)
-        v.addWidget(foot)
+        tl.addWidget(foot)
+        v.addWidget(self.tx_column, 1)
 
         sp = QAction(self)
         sp.setShortcut(QKeySequence(Qt.Key_Space))
@@ -465,8 +571,28 @@ class MainWindow(QMainWindow):
         v.setSpacing(12)
         s = self.settings
 
+        # ---- arquivo de áudio anexado (sessões "Anexar áudio")
+        c, cl = card()
+        self.card_file = c
+        _, cl = self._card_header("file", cl, t("Arquivo de áudio"))
+        self.lbl_file = label("", "small")
+        self.lbl_file.setWordWrap(True)
+        cl.addWidget(self.lbl_file)
+        self.btn_attach_audio = QPushButton(t("Anexar áudio"))
+        self.btn_attach_audio.setObjectName("listen")
+        self.btn_attach_audio.setToolTip(t("Escolher um arquivo de áudio para transcrever"))
+        self._set_icon(self.btn_attach_audio, "file-audio", "accent_text", 16)
+        self.btn_attach_audio.clicked.connect(lambda: self._attach_file())
+        cl.addWidget(self.btn_attach_audio)
+        self.audio_progress = FileProgress()
+        self.audio_progress.stopRequested.connect(self.engine.stop_file)
+        self.audio_progress.resumeRequested.connect(self._resume_file)
+        cl.addWidget(self.audio_progress)
+        v.addWidget(c)
+
         # ---- captura
         c, cl = card()
+        self.card_capture = c
         crow, body = self._card_header("capture", cl, t("Captura"))
         self.lbl_timer = label("", "timer")      # "● Gravando  00:12" (indicador + cronômetro)
         self.lbl_timer.setTextFormat(Qt.RichText)
@@ -499,6 +625,7 @@ class MainWindow(QMainWindow):
 
         # ---- legenda flutuante
         c, cl = card()
+        self.card_overlay = c
         hrow, body = self._card_header("overlay", cl, t("Legenda flutuante"))
         self.ov_switch = QCheckBox()
         self.ov_switch.setObjectName("switch")
@@ -518,6 +645,7 @@ class MainWindow(QMainWindow):
 
         # ---- áudio da sessão
         c, cl = card(spacing=6)
+        self.card_session_audio = c
         _, cl = self._card_header("audio", cl, t("Áudio da sessão"))
         self.btn_reveal = QPushButton(t("Mostrar áudio no computador"))
         self.btn_reveal.setObjectName("rowButton")
@@ -548,6 +676,7 @@ class MainWindow(QMainWindow):
         theme.apply(QApplication.instance(), self.settings.ui_theme)
         self._refresh_icons()
         self._update_theme_button()
+        self.video_panel.refresh_icons()
         self.view.rerender()
         for sid in list(self.sessions):
             self._refresh_item(sid)
@@ -636,18 +765,26 @@ class MainWindow(QMainWindow):
     def _ensure_translations(self):
         """Traduz sob demanda segmentos que ainda não têm o idioma escolhido."""
         s = self.settings
-        lang = s.session_translation_lang
-        if not (s.session_show_translation and self.session and self.translator.is_available(lang)):
+        if not self.session:
             return
-        missing = [g for g in self.session.segments if lang not in g.get("translations", {})]
-        if missing:
-            self.engine.translate_segments(self.session, lang, missing)
+        langs = []
+        if s.session_show_translation:
+            langs.append(s.session_translation_lang)
+        if self._overlay_follows_playback() and s.show_translation and s.translation_lang not in langs:
+            langs.append(s.translation_lang)      # a legenda flutuante acompanha a reprodução
+        for lang in langs:
+            if not self.translator.is_available(lang):
+                continue
+            missing = [g for g in self.session.segments if lang not in g.get("translations", {})]
+            if missing:
+                self.engine.translate_segments(self.session, lang, missing)
 
     # ================================================================ sessões
-    def _reload_sessions(self, select_id: str | None = None):
+    def _reload_sessions(self, select_id: str | None = None, quiet: bool = False):
+        """quiet=True: seleciona `select_id` sem reabrir a sessão (não interrompe a reprodução)."""
         self.session_list.blockSignals(True)
         self.session_list.clear()
-        for s in Session.list_all():
+        for s in self._ordered_sessions():
             s = self.sessions.setdefault(s.id, s)
             it = QListWidgetItem()
             it.setData(Qt.UserRole, s.id)
@@ -655,17 +792,41 @@ class MainWindow(QMainWindow):
             self.session_list.addItem(it)
             self.session_list.setItemWidget(it, w)
             self._update_item(it, s)
+        if quiet:
+            self._select_row(select_id)
         self.session_list.blockSignals(False)
-        if select_id:
-            for i in range(self.session_list.count()):
-                if self.session_list.item(i).data(Qt.UserRole) == select_id:
-                    self.session_list.setCurrentRow(i)
-                    break
+        if select_id and not quiet:
+            self._select_row(select_id)
+
+    def _select_row(self, sid: str | None):
+        for i in range(self.session_list.count()):
+            if self.session_list.item(i).data(Qt.UserRole) == sid:
+                self.session_list.setCurrentRow(i)
+                break
+
+    def _ordered_sessions(self) -> list[Session]:
+        """Sessões na ordem escolhida pelo usuário; as que não estão na ordem salva (novas) vêm no topo."""
+        all_s = Session.list_all()          # mais recentes primeiro
+        pos = {sid: i for i, sid in enumerate(self.settings.session_order)}
+        new = [s for s in all_s if s.id not in pos]
+        known = sorted((s for s in all_s if s.id in pos), key=lambda s: pos[s.id])
+        return new + known
+
+    def _sessions_reordered(self):
+        ids = [self.session_list.item(i).data(Qt.UserRole) for i in range(self.session_list.count())]
+        self.settings.session_order = ids
+        self.settings.save()
+        # o Qt descarta o conteúdo das linhas movidas: recria a lista mantendo a sessão aberta
+        self._reload_sessions(select_id=self.session.id if self.session else None, quiet=True)
 
     def _update_item(self, it: QListWidgetItem, s: Session):
         w = self.session_list.itemWidget(it)
         if isinstance(w, SessionItem):
-            w.set(s, self.engine.session is s and self.engine.running)
+            extra = ""
+            if self.engine.file_session is s:
+                frac = self._file_frac.get(s.id, -1)
+                extra = t("Transcrevendo") + (f" · {int(frac * 100)}%" if frac >= 0 else "…")
+            w.set(s, self.engine.session is s and self.engine.running, extra)
             it.setSizeHint(QSize(0, w.sizeHint().height()))
 
     def _item_for(self, sid: str) -> QListWidgetItem | None:
@@ -682,29 +843,156 @@ class MainWindow(QMainWindow):
 
     def _session_selected(self, cur: QListWidgetItem | None, _prev=None):
         self._stop_player()
+        self._ov_seg = None
+        if not self.engine.running:
+            self.overlay.hide()
+            self.overlay.show_segment(None)
         has = cur is not None
-        for w in (self.btn_reveal, self.btn_reprocess):
+        for w in (self.btn_reveal, self.btn_reprocess, self.btn_reprocess_video, self.btn_reveal_video):
             w.setEnabled(has)
         if not has:
             self.session = None
+            self._use_player(None)
+            self._apply_layout(None)
             self.view.set_segments([])
             self.lbl_name.setText(t("Nenhuma sessão"))
             for lbl in (self.lbl_words, self.lbl_dur, self.lbl_sents):
                 lbl.setText("–")
-            self._status(t("Clique em Ouvir para começar uma sessão."))
+            self._status(t("Clique em + Nova para começar uma sessão."))
             self._update_playback_enabled()
             self.lbl_timer.setText("")
             return
         s = self.sessions[cur.data(Qt.UserRole)]
         self.session = s
+        self._use_player(s)
+        self._apply_layout(s.kind)
         self.lbl_name.setText(s.name)
         self.view.set_segments(s.segments)
         self._update_header()
-        self.player.load(s.audio_path)
+        self._update_file_ui()
+        self.player.load(self._media_path())
         self.player.seek(0)
         self._update_slider()
         self._update_playback_enabled()
         self._ensure_translations()
+
+    # ---- sessões de arquivo (áudio/vídeo anexado)
+    def _media_path(self):
+        s = self.session
+        if s is None:
+            return None
+        return s.video_path if s.kind == "video" else s.audio_path
+
+    def _use_player(self, s: Session | None):
+        """Sessões de vídeo tocam o vídeo (com som); as outras, o áudio da sessão."""
+        new = self.video_player if (s is not None and s.kind == "video") else self.audio_player
+        if new is not self.video_player:
+            self.video_player.unload()
+        self.player = new
+        self.player.speed = self.speed.currentData()
+
+    def _update_file_ui(self):
+        s = self.session
+        if s is None or not s.is_file:
+            return
+        running = self.engine.file_session is s
+        attached = s.attached
+        prog = self.video_panel.progress if s.kind == "video" else self.audio_progress
+        if s.kind == "video":
+            self.video_panel.show_upload(not attached and not running)
+        else:
+            self.btn_attach_audio.setVisible(not attached and not running)
+            name = s.meta.get("source_name")
+            self.lbl_file.setText(
+                f"<b>{name}</b><br>" + t("Para usar outro arquivo, crie uma nova sessão.") if name
+                else t("Escolha um arquivo de áudio para transcrever. Depois de anexado, ele não pode ser "
+                       "trocado: para usar outro, crie uma nova sessão."))
+        if not attached and not running:
+            prog.set_state(False, True, None, "")
+            return
+        done = s.transcription_done
+        if running:
+            frac, msg = self._file_frac.get(s.id, -1), self._file_msg.get(s.id, t("Preparando…"))
+        elif done:
+            frac, msg = 1.0, ""
+        else:
+            frac = s.transcribed_to / max(s.duration, 1e-6)
+            msg = t("Transcrição pausada em {pos}.", pos=fmt_time(s.transcribed_to))
+        prog.set_state(running, done, frac, msg, blocked=self.engine.busy and not running)
+
+    def _attach_file(self, path: str | None = None):
+        s = self.session
+        if s is None or not s.is_file or s.attached or self.engine.file_session is s:
+            return
+        if self.engine.busy:
+            QMessageBox.information(self, APP_NAME, t("Aguarde: o app já está ouvindo ou transcrevendo "
+                                                      "outro arquivo."))
+            return
+        if path is None:
+            if s.kind == "video":
+                flt = f"{t('Vídeos')} ({VIDEO_FILTER});;{t('Todos os arquivos')} (*)"
+                title = t("Anexar vídeo")
+            else:
+                flt = f"{t('Áudios')} ({AUDIO_FILTER});;{t('Todos os arquivos')} (*)"
+                title = t("Anexar áudio")
+            path, _ = QFileDialog.getOpenFileName(self, title, "", flt)
+        if not path:
+            return
+        self._with_model(lambda: self._start_file(s, path))
+
+    def _resume_file(self):
+        s = self.session
+        if s is None or not s.attached or self.engine.busy:
+            return
+        self._with_model(lambda: self._start_file(s, None))
+
+    def _start_file(self, s: Session, path: str | None):
+        self._stop_player()
+        self._file_frac[s.id] = -1
+        self._file_msg[s.id] = t("Preparando…")
+        self.engine.transcribe_file(s, path)
+
+    def _on_file_progress(self, sid: str, frac: float, msg: str):
+        self._file_frac[sid] = frac
+        self._file_msg[sid] = msg
+        s = self.sessions.get(sid)
+        if s is not None and self.session is s:
+            if s.kind == "video" and s.video_path and s.video_path.exists() and self.player.path != s.video_path:
+                self.player.load(s.video_path)      # o vídeo já foi copiado: dá para assistir
+            self._update_file_ui()
+            self._update_playback_enabled()
+        self._refresh_item(sid)
+
+    def _on_file_state(self, sid: str, running: bool):
+        s = self.sessions.get(sid)
+        if s is not None and self.session is s:
+            if not running:
+                self.player.load(self._media_path())
+                self._update_slider()
+                self._ensure_translations()
+            self._update_file_ui()
+            self._update_header()
+            self._update_playback_enabled()
+        if not running:
+            self._file_frac.pop(sid, None)
+            self._file_msg.pop(sid, None)
+        self._refresh_item(sid)
+
+    def _with_model(self, then):
+        """Executa `then` depois de garantir que o modelo de transcrição está baixado."""
+        size = self.settings.model_size
+        if models.is_downloaded(size):
+            then()
+            return
+        r = QMessageBox.question(
+            self, t("Baixar modelo de transcrição"),
+            t("Para transcrever, o modelo '{size}' precisa ser baixado (apenas uma vez).\nBaixar agora?",
+              size=size))
+        if r != QMessageBox.Yes:
+            return
+        run_with_dialog(self, t("Modelo de transcrição"), lambda p: models.download(size, p),
+                        lambda _: then(),
+                        lambda m: QMessageBox.warning(self, APP_NAME, t("Falha ao baixar o modelo:\n{msg}", msg=m)))
 
     def _update_header(self):
         s = self.session
@@ -726,7 +1014,7 @@ class MainWindow(QMainWindow):
         s = self.session
         if not s:
             return
-        path = s.audio_path
+        path = s.video_path if s.kind == "video" and s.video_path else s.audio_path
         if not path.exists():
             QMessageBox.information(self, APP_NAME, t("Esta sessão ainda não tem áudio gravado."))
             return
@@ -744,7 +1032,7 @@ class MainWindow(QMainWindow):
         s = self.session
         if not s or not s.segments:
             return
-        if self.engine.running and self.engine.session is s:
+        if (self.engine.running and self.engine.session is s) or self.engine.file_session is s:
             QMessageBox.information(self, APP_NAME, t("Pare de ouvir antes de reprocessar esta sessão."))
             return
         if not self.dictionary.installed():
@@ -753,25 +1041,37 @@ class MainWindow(QMainWindow):
             if r != QMessageBox.Yes:
                 return
         self.btn_reprocess.setEnabled(False)
+        self.btn_reprocess_video.setEnabled(False)
         self._status(t("Reprocessando a sessão…"))
         self.engine.reprocess_session(s)
 
     def _after_reprocess(self, sid: str):
         self.btn_reprocess.setEnabled(True)
+        self.btn_reprocess_video.setEnabled(True)
         s = self.sessions.get(sid)
         if s is not None and self.session is s:
             self.view.set_segments(s.segments)
             self._update_header()
             self._ensure_translations()
 
-    def _new_session(self):
-        name, ok = QInputDialog.getText(self, t("Nova sessão"), t("Nome da sessão:"),
-                                        text=datetime.now().strftime(t("Sessão %d/%m/%Y %H:%M")))
-        if not ok:
-            return None
-        s = Session.create(name.strip() or None)
+    def _new_session(self, kind: str | None = None):
+        """Sem `kind`, pergunta o tipo: ouvir áudio, anexar áudio ou anexar vídeo."""
+        if kind is None:
+            dlg = NewSessionDialog(self)
+            if not dlg.exec() or not dlg.kind:
+                return None
+            kind, name = dlg.kind, dlg.session_name()
+        else:
+            name, ok = QInputDialog.getText(self, t("Nova sessão"), t("Nome da sessão:"),
+                                            text=datetime.now().strftime(t("Sessão %d/%m/%Y %H:%M")))
+            if not ok:
+                return None
+            name = name.strip() or None
+        s = Session.create(name, kind=kind)
         self.sessions[s.id] = s
         self._reload_sessions(select_id=s.id)
+        if kind in ("audio", "video") and not self.engine.busy:
+            QTimer.singleShot(0, self._attach_file)     # já abre a escolha do arquivo
         return s
 
     def _rename_session(self, sid: str | None = None):
@@ -792,6 +1092,9 @@ class MainWindow(QMainWindow):
         if self.engine.running and self.engine.session is s:
             QMessageBox.information(self, t("Excluir"), t("Pare de ouvir antes de excluir esta sessão."))
             return
+        if self.engine.file_session is s:
+            QMessageBox.information(self, t("Excluir"), t("Pause a transcrição antes de excluir esta sessão."))
+            return
         r = QMessageBox.question(self, t("Excluir sessão"),
                                  t("Excluir a sessão “{name}” com todo o texto e áudio?\n"
                                    "Esta ação não pode ser desfeita.", name=s.name),
@@ -801,6 +1104,7 @@ class MainWindow(QMainWindow):
         shown = self.session is s
         if shown:
             self._stop_player()
+            self._use_player(None)      # libera o arquivo de vídeo antes de apagar a pasta
         row = self.session_list.currentRow()
         keep = None if shown else (self.session.id if self.session else None)
         s.delete()
@@ -817,7 +1121,7 @@ class MainWindow(QMainWindow):
     def _delete_all_sessions(self):
         if not self.session_list.count():
             return
-        if self.engine.running:
+        if self.engine.busy:
             QMessageBox.information(self, t("Excluir"), t("Pare de ouvir antes de excluir as sessões."))
             return
         r = QMessageBox.question(self, t("Excluir todas as sessões"),
@@ -827,6 +1131,7 @@ class MainWindow(QMainWindow):
         if r != QMessageBox.Yes:
             return
         self._stop_player()
+        self._use_player(None)
         for s in Session.list_all():
             (self.sessions.get(s.id) or s).delete()
         self.sessions.clear()
@@ -839,6 +1144,10 @@ class MainWindow(QMainWindow):
         if self.engine.running:
             self.engine.stop()
             return
+        if self.engine.file_session is not None:
+            QMessageBox.information(self, t("Ouvir"), t("Aguarde a transcrição do arquivo terminar (ou pause-a) "
+                                                        "antes de ouvir."))
+            return
         target = self.session
         if target is not None and target.segments:
             box = QMessageBox(self)
@@ -849,7 +1158,7 @@ class MainWindow(QMainWindow):
             box.addButton(t("Cancelar"), QMessageBox.RejectRole)
             box.exec()
             if box.clickedButton() == b_new:
-                target = self._new_session()
+                target = self._new_session("listen")
             elif box.clickedButton() != b_cont:
                 return
         elif target is None:
@@ -918,12 +1227,14 @@ class MainWindow(QMainWindow):
         if self.session and self.session.id == sid:
             self.view.set_partial("")
             self.view.append_segment(seg)
-        self.overlay.show_segment(seg)
+        if self.engine.running and self.engine.session is not None and self.engine.session.id == sid:
+            self.overlay.show_segment(seg)
 
     def _on_segment_updated(self, sid: str, seg: dict):
         if self.session and self.session.id == sid:
             self.view.update_segment(seg)
-        if self.engine.session is not None and self.engine.session.id == sid:
+        if ((self.engine.session is not None and self.engine.session.id == sid)
+                or (self._overlay_follows_playback() and self.session.id == sid)):
             self.overlay.update_segment(seg)
 
     def _on_stats(self, sid: str, duration: float, words: int):
@@ -949,7 +1260,9 @@ class MainWindow(QMainWindow):
         return False
 
     def _update_playback_enabled(self):
-        ok = self.session is not None and not self.engine.running
+        s = self.session
+        ok = s is not None and not self.engine.running and (not s.is_file or s.attached
+                                                             or (s.kind == "video" and self.player.path is not None))
         tip = (t("Reproduzir o áudio da sessão (Espaço)") if not self.engine.running
                else t("Pare de ouvir para reproduzir o áudio das sessões."))
         for w in (self.btn_play, self.slider, self.speed):
@@ -964,9 +1277,9 @@ class MainWindow(QMainWindow):
             self._after_pause()
             return
         pos = self.player.position
-        self.player.load(self.session.audio_path)   # recarrega: a sessão pode estar gravando
+        self.player.load(self._media_path())   # recarrega: a sessão pode estar gravando
         self.player.seek(pos)
-        if self.player.duration <= 0:
+        if max(self.player.duration, self.session.duration) <= 0:
             return
         try:
             self.player.play()
@@ -975,6 +1288,10 @@ class MainWindow(QMainWindow):
             return
         self._set_icon(self.btn_play, "pause", "text", 16)
         self.play_timer.start()
+        if self._overlay_follows_playback():
+            self._ov_seg = None
+            self.overlay.show()
+            self._overlay_follow(self.player.position)
 
     def _after_pause(self):
         self._set_icon(self.btn_play, "play", "text", 16)
@@ -991,9 +1308,11 @@ class MainWindow(QMainWindow):
         if not self.session or self._playback_blocked():
             return
         if play:
-            self.player.load(self.session.audio_path)
+            self.player.load(self._media_path())
         self.player.seek(sec)
         self.view.highlight_time(sec, scroll=False)
+        if self._overlay_follows_playback() and self.overlay.isVisible():
+            self._overlay_follow(sec)
         self._update_slider()
         if play and not self.player.playing:
             self._toggle_play()
@@ -1003,6 +1322,8 @@ class MainWindow(QMainWindow):
         if not self.slider.isSliderDown():
             self._update_slider()
         self.view.highlight_time(pos)
+        if self._overlay_follows_playback():
+            self._overlay_follow(pos)
         if not self.player.playing:
             self._after_pause()
 
@@ -1033,10 +1354,36 @@ class MainWindow(QMainWindow):
     def _overlay_toggled(self, on: bool):
         self.settings.overlay_enabled = on
         self.settings.save()
-        if on and self.engine.running:
+        if on and (self.engine.running or (self._overlay_follows_playback() and self.player.playing)):
             self.overlay.show()
+            self._ov_seg = None
+            self._ensure_translations()
         elif not on:
             self.overlay.hide()
+
+    def _overlay_follows_playback(self) -> bool:
+        """Ao reproduzir uma sessão já transcrita (ouvir ou áudio anexado), a legenda flutuante acompanha
+        o áudio que está tocando. Enquanto o app ouve/grava, ela mostra a transcrição ao vivo."""
+        return (self.session is not None and self.session.kind in ("listen", "audio")
+                and self.ov_switch.isChecked() and not self.engine.running)
+
+    def _overlay_follow(self, pos: float):
+        segs = self.session.segments if self.session else []
+        idx = None
+        for i, g in enumerate(segs):
+            if g["start"] <= pos + 0.05:
+                idx = i
+            else:
+                break
+        if idx == self._ov_seg:
+            return
+        if idx is None:
+            self.overlay.show_segment(None)
+        else:
+            if self._ov_seg is None or idx != self._ov_seg + 1:
+                self.overlay.show_segment(None)       # pulou para outro ponto: começa do zero
+            self.overlay.show_segment(segs[idx])
+        self._ov_seg = idx
 
     def _overlay_geom(self, g: list):
         self.settings.overlay_geometry = g[:4]
@@ -1075,7 +1422,13 @@ class MainWindow(QMainWindow):
             th = self.engine._asr_thread
             if th:
                 th.join(timeout=15)
+        if self.engine.file_session is not None:   # pausa: continua de onde parou na próxima vez
+            self.engine.stop_file()
+            th = self.engine._file_thread
+            if th:
+                th.join(timeout=30)
         self._stop_player()
+        self.video_player.unload()
         self.settings.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
         self.settings.save()
         self.overlay.close()

@@ -1,4 +1,7 @@
-"""Sessões: cada uma é uma pasta com meta.json, segments.jsonl e audio.wav."""
+"""Sessões: cada uma é uma pasta com meta.json, segments.jsonl e audio.wav.
+
+Tipos (meta["kind"]): "listen" (ouvir o áudio do computador), "audio" (arquivo de áudio anexado)
+e "video" (vídeo anexado, copiado para a pasta da sessão como video.<ext>)."""
 from __future__ import annotations
 
 import json
@@ -28,7 +31,7 @@ class Session:
 
     # ---------------------------------------------------------------- criação / listagem
     @classmethod
-    def create(cls, name: str | None = None) -> "Session":
+    def create(cls, name: str | None = None, kind: str = "listen") -> "Session":
         now = datetime.now()
         sid = now.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
         p = sessions_dir() / sid
@@ -40,6 +43,7 @@ class Session:
             "duration": 0.0,
             "words": 0,
             "segments": 0,
+            "kind": kind,
         }
         (p / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), "utf-8")
         return cls(p)
@@ -64,6 +68,51 @@ class Session:
     @property
     def audio_path(self) -> Path:
         return self.path / "audio.wav"
+
+    @property
+    def kind(self) -> str:
+        return self.meta.get("kind", "listen")
+
+    @property
+    def is_file(self) -> bool:
+        return self.kind in ("audio", "video")
+
+    @property
+    def video_path(self) -> Path | None:
+        name = self.meta.get("video_file")
+        return self.path / name if name else None
+
+    @property
+    def attached(self) -> bool:
+        """Arquivo já anexado (o áudio foi extraído para audio.wav)."""
+        return bool(self.meta.get("source_name")) and self.audio_path.exists()
+
+    @property
+    def transcribed_to(self) -> float:
+        return float(self.meta.get("transcribed_to", 0.0))
+
+    @property
+    def transcription_done(self) -> bool:
+        return bool(self.meta.get("transcription_done"))
+
+    def set_meta(self, **fields):
+        with self._lock:
+            self.meta.update(fields)
+            self._save_meta()
+
+    def write_full_audio(self, samples: np.ndarray):
+        """Grava o áudio inteiro de um arquivo anexado (sem descartar silêncios: os tempos
+        precisam bater com o vídeo/arquivo original)."""
+        with self._lock:
+            if self.audio_path.exists():
+                self.audio_path.unlink()
+            wav = AppendableWav(self.audio_path)
+            step = 16000 * 60
+            for i in range(0, len(samples), step):
+                wav.write(samples[i:i + step])
+            wav.close()
+            self.meta["duration"] = len(samples) / 16000
+            self._save_meta()
 
     @property
     def duration(self) -> float:
