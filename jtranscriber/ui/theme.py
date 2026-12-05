@@ -154,6 +154,14 @@ QPushButton#round {{ border-radius: 20px; min-width: 40px; max-width: 40px; min-
                      padding: 0; }}
 QPushButton#ghost, QToolButton#ghost {{ background: transparent; border: none; border-radius: 8px; padding: 5px; }}
 QPushButton#ghost:hover, QToolButton#ghost:hover {{ background: {tk.hover}; }}
+QPushButton#tab {{ background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0;
+                   padding: 2px 2px 6px 2px; color: {tk.muted}; font-weight: 600; }}
+QPushButton#tab:hover {{ color: {tk.text}; }}
+QPushButton#tab:checked {{ color: {tk.text}; border-bottom-color: {tk.accent}; }}
+QPushButton#dropdown {{ background: {tk.card}; border: 1px solid {tk.border}; border-radius: 8px;
+                        padding: 5px 9px; min-height: 18px; }}
+QPushButton#dropdown:hover {{ background: {tk.card}; border-color: {tk.faint}; }}
+QFrame#filterPopup {{ background: {tk.card}; border: 1px solid {tk.border}; border-radius: 10px; }}
 QPushButton#kindButton {{ text-align: left; padding: 8px 12px; border-radius: 10px; }}
 QPushButton#kindButton:hover {{ background: {tk.hover}; }}
 QPushButton#rowButton {{ text-align: left; padding: 8px 10px; border-radius: 9px; }}

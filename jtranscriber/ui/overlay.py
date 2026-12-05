@@ -22,7 +22,7 @@ class Overlay(QWidget):
         self.setWindowTitle(t("Legenda"))
         self.font_size = font_size
         self.opacity = opacity
-        self.opts = dict(ja=True, kana=True, romaji=True, tr=True, lang="pb")
+        self.opts = dict(ja=True, kana=True, romaji=True, tr=True, lang="en")
         self._segs: list[dict] = []
         self._partial = ""
         self._partial_tokens: list = []

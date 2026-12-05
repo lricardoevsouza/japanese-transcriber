@@ -15,13 +15,13 @@ class Settings:
     show_kana: bool = True
     show_romaji: bool = True
     show_translation: bool = True
-    translation_lang: str = "pb"          # idioma exibido
+    translation_lang: str = "en"          # idioma exibido
     # O que exibir no TEXTO DA SESSÃO (independente da legenda)
     session_show_japanese: bool = True
     session_show_kana: bool = True
     session_show_romaji: bool = True
     session_show_translation: bool = True
-    session_translation_lang: str = "pb"
+    session_translation_lang: str = "en"
 
 
     # Transcrição
@@ -40,15 +40,17 @@ class Settings:
     overlay_geometry: list = field(default_factory=list)
 
     # Interface
-    ui_language: str = "pt"               # pt | en
+    ui_language: str = "en"               # en | pt
     ui_theme: str = "system"              # system | light | dark
 
     # Janela
     window_geometry: str = ""
     show_sidebar: bool = True             # painel de sessões (esquerda)
     show_right_panel: bool = True         # painel de cartões (direita)
-    collapsed_cards: list = field(default_factory=list)
-    session_order: list = field(default_factory=list)     # ordem manual da lista de sessões (ids)   # cartões minimizados: capture, overlay, audio
+    collapsed_cards: list = field(default_factory=list)   # cartões minimizados: capture, overlay, audio
+    session_order: list = field(default_factory=list)     # ordem manual da lista de sessões (ids)
+    vocab_hidden_cats: list = field(default_factory=list)  # categorias escondidas na aba Vocabulário
+    vocab_hidden_jlpt: list = field(default_factory=list)  # níveis escondidos (5…1; 0 = sem nível)
     transcript_font: int = 16
 
     _lock = threading.Lock()

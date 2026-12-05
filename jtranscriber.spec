@@ -13,6 +13,7 @@ datas = []
 for pkg in ("faster_whisper", "unidic_lite", "cutlet"):
     datas += collect_data_files(pkg)
 datas.append((str(ROOT / "assets" / "logo.png"), "assets"))     # logo da barra lateral
+datas.append((str(ROOT / "assets" / "jlpt.tsv"), "assets"))     # níveis do JLPT (aba Vocabulário)
 
 binaries = []
 for pkg in ("ctranslate2", "fugashi", "sounddevice", "_sounddevice_data", "sentencepiece", "onnxruntime"):

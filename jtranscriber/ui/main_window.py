@@ -9,7 +9,8 @@ from PySide6.QtCore import QByteArray, QEvent, QProcess, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QFileDialog, QLineEdit, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QTabWidget,
+    QFileDialog, QLineEdit, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QStackedWidget,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -32,8 +33,10 @@ from .media_widgets import (
 )
 from .overlay import Overlay
 from .settings_dialog import TAB_TRANSLATION, SettingsDialog
-from .tasks import run_with_dialog
+from .tasks import run_task, run_with_dialog
 from .transcript_view import TranscriptView, fmt_time
+from .vocab_view import DropdownButton, FilterPopup, VocabularyView
+from ..vocabulary import CATEGORIES, JLPT_LEVELS, NO_LEVEL, Vocabulary, collect
 from .word_popup import WordPopup
 
 
@@ -149,6 +152,9 @@ class MainWindow(QMainWindow):
             pass
         self.dictionary = Dictionary()
         self.engine = Engine(self.settings, self.translator, self.dictionary)
+        self.vocabulary = Vocabulary(self.dictionary, self.translator)
+        self._vocab_words: list[dict] = []
+        self._vocab_tr_running: tuple | None = None   # (sessão, idioma) traduzindo significados
         self.audio_player = Player()
         self.player = self.audio_player          # trocado pelo reprodutor de vídeo em sessões de vídeo
         self._file_frac: dict[str, float] = {}   # progresso da transcrição de arquivos, por sessão
@@ -161,6 +167,10 @@ class MainWindow(QMainWindow):
         self._status_timer = QTimer(self)
         self._status_timer.setSingleShot(True)
         self._status_timer.timeout.connect(lambda: self.lbl_status.setText(""))
+        self._vocab_timer = QTimer(self)                # atualiza o vocabulário enquanto chegam frases
+        self._vocab_timer.setSingleShot(True)
+        self._vocab_timer.setInterval(700)
+        self._vocab_timer.timeout.connect(self._refresh_vocab)
 
         self.overlay = Overlay(self.settings.overlay_font, self.settings.overlay_opacity)
         self._build()
@@ -259,10 +269,10 @@ class MainWindow(QMainWindow):
         if on:
             self.search_edit.setFocus()
             self.search_edit.selectAll()
-            self.view.search(self.search_edit.text().strip())
+            self._search_target().search(self.search_edit.text().strip())
         else:
-            self.view.search("")
-            self.view.setFocus()
+            self._search_target().search("")
+            self._search_target().setFocus()
 
     def _on_search_changed(self, cur: int, total: int):
         if not self.search_edit.text().strip():
@@ -278,7 +288,7 @@ class MainWindow(QMainWindow):
                 self.btn_search.setChecked(False)
                 return True
             if e.key() in (Qt.Key_Return, Qt.Key_Enter) and e.modifiers() & Qt.ShiftModifier:
-                self.view.search_step(-1)
+                self._search_target().search_step(-1)
                 return True
         return super().eventFilter(obj, e)
 
@@ -308,7 +318,7 @@ class MainWindow(QMainWindow):
             self.main_layout.addWidget(tx, 1)
             self.cards_panel.show()
             self.video_panel.controls.removeWidget(self.playbar)
-            self.tx_layout.insertWidget(0, self.playbar)
+            self.tx_layout.insertWidget(1, self.playbar)   # logo abaixo das abas
             self.play_divider.show()
         # o texto à direita começa alinhado com o cartão do vídeo (abaixo do título)
         self.right_layout.setContentsMargins(4, 68, 16, 14) if video else self.right_layout.setContentsMargins(0, 0, 0, 0)
@@ -501,6 +511,21 @@ class MainWindow(QMainWindow):
         tl.setSpacing(12)
         box, cv = card(margins=(20, 14, 20, 10), spacing=10)
         self.tx_layout = cv
+        # ---- abas: Transcrição · Vocabulário
+        tabs = QHBoxLayout()
+        tabs.setSpacing(18)
+        self.tab_buttons: list[QPushButton] = []
+        for i, name in enumerate((t("Transcrição"), t("Vocabulário"))):
+            b = QPushButton(name)
+            b.setObjectName("tab")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, i=i: self._set_tab(i))
+            tabs.addWidget(b)
+            self.tab_buttons.append(b)
+        self.tab_buttons[0].setChecked(True)
+        tabs.addStretch(1)
+        cv.addLayout(tabs)
         self.playbar = QWidget()
         pb = QHBoxLayout(self.playbar)
         pb.setContentsMargins(0, 0, 0, 0)
@@ -567,8 +592,8 @@ class MainWindow(QMainWindow):
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(t("Buscar no texto…"))
         self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.textChanged.connect(lambda q: self.view.search(q.strip()))
-        self.search_edit.returnPressed.connect(lambda: self.view.search_step(+1))
+        self.search_edit.textChanged.connect(lambda q: self._search_target().search(q.strip()))
+        self.search_edit.returnPressed.connect(lambda: self._search_target().search_step(+1))
         self.search_edit.installEventFilter(self)
         sbl.addWidget(self.search_edit, 1)
         self.lbl_search = label("", "small")
@@ -579,7 +604,7 @@ class MainWindow(QMainWindow):
             b.setObjectName("ghost")
             b.setToolTip(tip)
             self._set_icon(b, name, "muted", 16)
-            b.clicked.connect(lambda _=False, st=step: self.view.search_step(st))
+            b.clicked.connect(lambda _=False, st=step: self._search_target().search_step(st))
             sbl.addWidget(b)
         b = QPushButton()
         b.setObjectName("ghost")
@@ -601,11 +626,19 @@ class MainWindow(QMainWindow):
         self.view.tokenClicked.connect(self._token_clicked)
         self.view.searchChanged.connect(self._on_search_changed)
         self.view.seekRequested.connect(lambda sec: self._seek(sec, play=True))
-        cv.addWidget(self.view, 1)
+        self.stack = QStackedWidget()
+        page = QWidget()
+        pl = QVBoxLayout(page)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(10)
+        pl.addWidget(self.view, 1)
         hint = label(t("Clique numa palavra para ver o significado · clique no horário para ouvir daquele "
                        "ponto · Ctrl+roda do mouse muda o tamanho do texto"), "small")
         hint.setWordWrap(True)
-        cv.addWidget(hint)
+        pl.addWidget(hint)
+        self.stack.addWidget(page)
+        self.stack.addWidget(self._build_vocab_page())
+        cv.addWidget(self.stack, 1)
         tl.addWidget(box, 1)
 
         # ---- rodapé: contagens e status
@@ -642,7 +675,179 @@ class MainWindow(QMainWindow):
         sp.setShortcut(QKeySequence(Qt.Key_Space))
         sp.triggered.connect(self._toggle_play)
         self.view.addAction(sp)
+        self.vocab_view.addAction(sp)
         return main
+
+    # ---- aba Vocabulário
+    def _build_vocab_page(self) -> QWidget:
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(10)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        hidden_c, hidden_j = self.settings.vocab_hidden_cats, self.settings.vocab_hidden_jlpt
+        self.pop_cats = FilterPopup([(k, t(n)) for k, n in CATEGORIES],
+                                    {k for k, _ in CATEGORIES if k not in hidden_c}, self)
+        levels = JLPT_LEVELS + (NO_LEVEL,)
+        self.pop_jlpt = FilterPopup([(n, f"N{n}" if n else t("Sem nível")) for n in levels],
+                                    {n for n in levels if n not in hidden_j}, self)
+        self._cat_actions, self._jlpt_actions = self.pop_cats.boxes, self.pop_jlpt.boxes
+        for pop in (self.pop_cats, self.pop_jlpt):
+            for cb in pop.boxes.values():
+                cb.toggled.connect(self._vocab_filter_changed)
+            pop.btn_all.clicked.connect(lambda _=False, b=pop.boxes: self._vocab_check_all(b, True))
+            pop.btn_none.clicked.connect(lambda _=False, b=pop.boxes: self._vocab_check_all(b, False))
+        self.btn_cats = DropdownButton(self.pop_cats)
+        self.btn_cats.setToolTip(t("Quais tipos de palavra mostrar"))
+        self.btn_jlpt = DropdownButton(self.pop_jlpt)
+        self.btn_jlpt.setToolTip(t("Quais níveis do JLPT mostrar (N5 é o mais fácil)"))
+        row.addWidget(self.btn_cats)
+        row.addWidget(self.btn_jlpt)
+        row.addStretch(1)
+        self.lbl_vocab = label("", "small")
+        row.addWidget(self.lbl_vocab)
+        v.addLayout(row)
+        self.vocab_view = VocabularyView()
+        self.vocab_view.setObjectName("transcript")
+        self.vocab_view.base_size = self.settings.transcript_font
+        self.vocab_view.wordClicked.connect(self._vocab_clicked)
+        self.vocab_view.searchChanged.connect(self._on_search_changed)
+        v.addWidget(self.vocab_view, 1)
+        hint = label(t("Cada palavra aparece uma vez, na forma de dicionário, na ordem em que surge na sessão · "
+                       "clique numa palavra para ver o significado"), "small")
+        hint.setWordWrap(True)
+        v.addWidget(hint)
+        return page
+
+    def _search_target(self):
+        return self.vocab_view if self.stack.currentIndex() == 1 else self.view
+
+    def _set_tab(self, i: int):
+        old = self._search_target()
+        for n, b in enumerate(self.tab_buttons):
+            b.setChecked(n == i)
+        self.stack.setCurrentIndex(i)
+        new = self._search_target()
+        self.search_edit.setPlaceholderText(t("Buscar no vocabulário…") if i == 1 else t("Buscar no texto…"))
+        if i == 1:
+            self._refresh_vocab()
+        if old is not new:
+            old.search("")
+            new.search(self.search_edit.text().strip() if self.btn_search.isChecked() else "")
+
+    def _vocab_check_all(self, actions: dict, on: bool):
+        for a in actions.values():
+            a.blockSignals(True)
+            a.setChecked(on)
+            a.blockSignals(False)
+        self._vocab_filter_changed()
+
+    def _vocab_filter_changed(self):
+        s = self.settings
+        s.vocab_hidden_cats = [k for k, a in self._cat_actions.items() if not a.isChecked()]
+        s.vocab_hidden_jlpt = [n for n, a in self._jlpt_actions.items() if not a.isChecked()]
+        s.save()
+        self._render_vocab()
+
+    def _refresh_vocab(self):
+        """Recalcula as palavras da sessão (rápido: leitura, nível e significado ficam em cache)."""
+        self._vocab_timer.stop()
+        s = self.session
+        words = collect(s.segments) if s else []
+        for w in words:
+            w.update(self.vocabulary.info(w))
+        self._vocab_words = words
+        self._render_vocab()
+        if self.stack.currentIndex() == 1:
+            self._translate_vocab()
+
+    def _vocab_lang(self) -> str:
+        return self.settings.session_translation_lang
+
+    def _apply_vocab_tr(self):
+        lang = self._vocab_lang()
+        ok = self.vocabulary.can_translate(lang)
+        for w in self._vocab_words:
+            if not w["gloss"]:
+                w["tr"] = ""
+            elif ok:
+                w["tr"] = self.vocabulary.cached_translation(w["gloss"], lang)
+            else:
+                w["tr"] = w["gloss"]           # sem tradutor para o idioma: fica em inglês
+        notice = ""
+        if self._vocab_words and not self.dictionary.installed():
+            notice = t("Os significados vêm do dicionário offline: clique numa palavra para baixá-lo.")
+        elif self._vocab_words and not ok:
+            notice = t("significados em inglês — instale o tradutor para vê-los em {lang}", lang=lang_name(lang))
+        self.vocab_view.notice = notice
+
+    def _render_vocab(self):
+        words = self._vocab_words
+        hide_c, hide_j = set(self.settings.vocab_hidden_cats), set(self.settings.vocab_hidden_jlpt)
+        idx = [i for i, w in enumerate(words) if w["cat"] not in hide_c and w["jlpt"] not in hide_j]
+        self._apply_vocab_tr()
+        self.vocab_view.empty_text = (t("Nenhuma palavra com os filtros escolhidos.") if words
+                                      else t("As palavras da transcrição aparecem aqui."))
+        self.vocab_view.set_words(words, idx)
+        if getattr(self, "_vocab_to_top", False) and self.stack.currentIndex() == 1:
+            self._vocab_to_top = False
+            self.vocab_view.verticalScrollBar().setValue(0)
+        n = len(words)
+        self.lbl_vocab.setText(t("{n} palavras diferentes", n=n) if len(idx) == n
+                               else t("{shown} de {n} palavras diferentes", shown=len(idx), n=n))
+        if self._vocab_tr_running:
+            self.lbl_vocab.setText(self.lbl_vocab.text() + " · " + t("traduzindo significados…"))
+        self.tab_buttons[1].setText(t("Vocabulário") + (f" · {n}" if n else ""))
+        # contagem por categoria / nível nos menus
+        cats = {k: 0 for k, _ in CATEGORIES}
+        levels = {k: 0 for k in self._jlpt_actions}
+        for w in words:
+            cats[w["cat"]] += 1
+            levels[w["jlpt"]] += 1
+        for key, name in CATEGORIES:
+            self._cat_actions[key].setText(f"{t(name)}  ({cats[key]})")
+        for k, a in self._jlpt_actions.items():
+            a.setText((f"N{k}" if k else t("Sem nível")) + f"  ({levels[k]})")
+        on_c = sum(a.isChecked() for a in self._cat_actions.values())
+        on_j = sum(a.isChecked() for a in self._jlpt_actions.values())
+        self.btn_cats.setText(t("Categorias") + ("" if on_c == len(self._cat_actions) else f" ({on_c})"))
+        self.btn_jlpt.setText("JLPT" + ("" if on_j == len(self._jlpt_actions) else f" ({on_j})"))
+
+    def _translate_vocab(self):
+        """Traduz em segundo plano os significados que faltam no idioma da sessão (fica em cache)."""
+        lang = self._vocab_lang()
+        if (not self.settings.session_show_translation or lang == "en" or self.session is None
+                or not self.vocabulary.can_translate(lang) or self._vocab_tr_running):
+            return
+        glosses = [w["gloss"] for w in self._vocab_words if w["gloss"] and w.get("tr") is None]
+        if not glosses:
+            return
+        self._vocab_tr_running = (self.session.id, lang)
+
+        def step(_msg, _frac):
+            self._render_vocab()
+
+        def done(_=None):
+            self._vocab_tr_running = None
+            self._render_vocab()
+            if any(w["gloss"] and w.get("tr") is None for w in self._vocab_words):
+                QTimer.singleShot(0, self._translate_vocab)   # mudou de sessão/idioma no meio
+
+        run_task(lambda p: self.vocabulary.translate(glosses, lang, on_batch=lambda d, n: p("", d / n)),
+                 done, lambda m: done(), step)
+        self._render_vocab()
+
+    def _vocab_clicked(self, i: int, pos):
+        if i >= len(self._vocab_words):
+            return
+        w = self._vocab_words[i]
+        src = w["tok"]
+        tok = {"s": w["form"], "k": w["reading"], "r": w["romaji"], "l": w["form"], "p": src.get("p", ""),
+               "p2": src.get("p2", "")}
+        if src.get("lk"):
+            tok["lk"] = src["lk"]
+        self.popup.show_word([tok], self.dictionary, self.translator, self._vocab_lang(), pos)
 
     def _build_right(self) -> QWidget:
         right = QWidget()
@@ -760,6 +965,9 @@ class MainWindow(QMainWindow):
         self._update_theme_button()
         self.video_panel.refresh_icons()
         self.view.rerender()
+        self.vocab_view.rerender()
+        self.btn_cats.refresh_icon()
+        self.btn_jlpt.refresh_icon()
         for sid in list(self.sessions):
             self._refresh_item(sid)
         for i in range(self.session_list.count()):
@@ -841,6 +1049,10 @@ class MainWindow(QMainWindow):
     def _apply_options(self):
         v = self.sess_opts.values()
         self.view.set_options(tr_ok=self.translator.is_available(v["lang"]), **v)
+        self.vocab_view.opts.update(v)
+        self._render_vocab()
+        if self.stack.currentIndex() == 1:
+            self._translate_vocab()
         self.overlay.set_options(**self.ov_opts.values())
         self._ensure_translations()
 
@@ -937,6 +1149,7 @@ class MainWindow(QMainWindow):
             self._use_player(None)
             self._apply_layout(None)
             self.view.set_segments([])
+            self._refresh_vocab()
             self.lbl_name.setText(t("Nenhuma sessão"))
             for lbl in (self.lbl_words, self.lbl_dur, self.lbl_sents):
                 lbl.setText("–")
@@ -950,6 +1163,8 @@ class MainWindow(QMainWindow):
         self._apply_layout(s.kind)
         self.lbl_name.setText(s.name)
         self.view.set_segments(s.segments)
+        self._vocab_to_top = True          # outra sessão: a lista de palavras começa do início
+        self._refresh_vocab()
         self._update_header()
         self._update_file_ui()
         self.player.load(self._media_path())
@@ -1133,6 +1348,7 @@ class MainWindow(QMainWindow):
         s = self.sessions.get(sid)
         if s is not None and self.session is s:
             self.view.set_segments(s.segments)
+            self._refresh_vocab()
             self._update_header()
             self._ensure_translations()
 
@@ -1309,12 +1525,14 @@ class MainWindow(QMainWindow):
         if self.session and self.session.id == sid:
             self.view.set_partial("")
             self.view.append_segment(seg)
+            self._vocab_timer.start()
         if self.engine.running and self.engine.session is not None and self.engine.session.id == sid:
             self.overlay.show_segment(seg)
 
     def _on_segment_updated(self, sid: str, seg: dict):
         if self.session and self.session.id == sid:
             self.view.update_segment(seg)
+            self._vocab_timer.start()
         if ((self.engine.session is not None and self.engine.session.id == sid)
                 or (self._overlay_follows_playback() and self.session.id == sid)):
             self.overlay.update_segment(seg)
@@ -1482,6 +1700,7 @@ class MainWindow(QMainWindow):
         if dlg.exec():
             self.overlay.set_style(self.settings.overlay_font, self.settings.overlay_opacity)
             self.view.set_font_size(self.settings.transcript_font)
+            self.vocab_view.set_font_size(self.settings.transcript_font)
         self._fill_langs()
         self._apply_options()
         if self.settings.ui_language != old_lang:

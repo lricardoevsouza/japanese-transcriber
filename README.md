@@ -10,7 +10,7 @@ ou transcreve um **arquivo de áudio ou vídeo** que você anexar:
   com configurações **independentes** para a legenda flutuante (cartão "Legenda flutuante") e para o texto da
   sessão (chips "Exibir" acima do texto).
 - Tradução **offline** direto do japonês (NLLB-200, ~620 MB, um download para ~50 idiomas na lista).
-  Obs.: o português do NLLB tende ao de Portugal.
+  O idioma padrão da tradução é o inglês; troque na caixa de idioma. Obs.: o português do NLLB tende ao de Portugal.
 - **Legenda flutuante** sobre qualquer janela, enquanto você assiste.
 - **Três tipos de sessão** (escolhidos em **+ Nova**):
   - **Ouvir áudio** — transcreve em tempo real o que toca no computador (cartões *Captura*, *Legenda flutuante* e
@@ -28,10 +28,14 @@ ou transcreve um **arquivo de áudio ou vídeo** que você anexar:
   (inclusive após fechar o app).
 - **Sessões** salvas com texto + áudio, contador de tempo escutado e de palavras em japonês.
 - Clique em qualquer palavra para ver **significado, leitura, conjugação e kanji** no idioma escolhido (JMdict/KANJIDIC2 offline).
+- Aba **Vocabulário** (ao lado de **Transcrição**, em todos os tipos de sessão): cada palavra da sessão aparece uma vez,
+  na forma de dicionário, com a quantidade de palavras diferentes, classe (verbo, substantivo, adjetivo…), nível do
+  **JLPT** quando houver, kana, romaji e significado — usando as mesmas opções de "Exibir". Os menus **Categorias** e
+  **JLPT** escolhem o que mostrar; a busca e o dicionário (clique na palavra) funcionam como na transcrição.
 - Palavras que o Whisper escreve só em kana ganham kanji quando é a escrita usual (けさ → 今朝); sessões antigas podem ser atualizadas com **Reprocessar texto e tradução**.
 - Reproduza o áudio da sessão com a **palavra falada destacada em tempo real**; clique no horário para ouvir daquele ponto.
   O botão **Mostrar áudio no computador** abre a pasta da sessão com o arquivo de áudio selecionado.
-- Interface em **português ou inglês** e tema **claro, escuro ou automático** (⚙ Configurações → Geral).
+- Interface em **inglês (padrão) ou português** e tema **claro, escuro ou automático** (⚙ Configurações → Geral).
 
 Feito para **macOS (13+)** e **Windows (10/11)** com as mesmas funcionalidades.
 
@@ -65,7 +69,10 @@ Tudo fica em: macOS `~/Library/Application Support/JapaneseTranscriber` · Windo
 - Ctrl + roda do mouse muda o tamanho do texto da sessão; Espaço toca/pausa (a reprodução fica bloqueada
   enquanto o app está gravando).
 - A lupa ao lado de "Exibir" (⌘F / Ctrl+F) abre a busca no texto da sessão (japonês, kana, romaji e tradução):
-  mostra quantos resultados há, Enter vai para o próximo, Shift+Enter volta e Esc fecha.
+  mostra quantos resultados há, Enter vai para o próximo, Shift+Enter volta e Esc fecha. Na aba Vocabulário,
+  a mesma lupa busca nas palavras e nos significados.
+- No Vocabulário, os significados vêm do dicionário offline (em inglês) e são traduzidos para o idioma escolhido
+  na primeira vez que a aba é aberta (em sessões longas leva cerca de 1 minuto; depois fica em cache).
 - O ícone ao lado de cada sessão na lista mostra o tipo (microfone, arquivo de áudio ou vídeo).
 - Arraste as sessões na lista para reordená-las (a ordem fica salva; sessões novas entram no topo).
 - Para renomear ou excluir uma sessão, passe o mouse sobre ela na lista. Para apagar todas, use **Excluir todas as sessões** no rodapé da lista.
@@ -127,6 +134,7 @@ mesma transcrição, análise e tradução; o vídeo é reproduzido com Qt Multi
 | `jtranscriber/translation.py` | tradutor NLLB-200 (download e uso com CTranslate2) |
 | `jtranscriber/dictionary.py` | JMdict + KANJIDIC2 → SQLite |
 | `jtranscriber/sessions.py` | sessões em disco |
+| `jtranscriber/vocabulary.py`, `ui/vocab_view.py` | aba Vocabulário: palavras diferentes, classe, nível JLPT (`assets/jlpt.tsv`) e significado |
 | `jtranscriber/ui/` | janela principal, texto clicável, legenda, popup, configurações |
 | `jtranscriber/ui/media_widgets.py` | escolha do tipo de sessão, área e reprodutor de vídeo, progresso da transcrição |
 | `jtranscriber/ui/theme.py`, `icons.py` | tema claro/escuro (cores e folha de estilo) e ícones |
@@ -147,5 +155,6 @@ O app baixa estes componentes na primeira vez que são usados; cada um tem sua p
 | [JMdict / KANJIDIC2](https://www.edrdg.org/) via [jmdict-simplified](https://github.com/scriptin/jmdict-simplified) | dicionário | CC BY-SA 4.0 (EDRDG) |
 | [UniDic](https://clrd.ninjal.ac.jp/unidic/) (unidic-lite) + [fugashi](https://github.com/polm/fugashi) | análise do japonês | BSD / MIT |
 | [cutlet](https://github.com/polm/cutlet) | romaji | MIT |
+| Listas do JLPT de [open-anki-jlpt-decks](https://github.com/jamsinclair/open-anki-jlpt-decks), baseadas nas de [Jonathan Waller (tanos.co.uk)](https://www.tanos.co.uk/jlpt/) — incluídas no app em `assets/jlpt.tsv` (gerado por `scripts/make_jlpt.py`) | nível JLPT das palavras | MIT / CC BY |
 | [Qt for Python (PySide6)](https://doc.qt.io/qtforpython/) + Qt Multimedia | interface e reprodução de vídeo | LGPL v3 |
 | [PyAV](https://github.com/PyAV-Org/PyAV) / [FFmpeg](https://ffmpeg.org/) | extração do áudio de arquivos | BSD / LGPL |

@@ -84,7 +84,7 @@ class DisplayOptions(QWidget):
         self.lang.blockSignals(True)
         self.lang.clear()
         installed = translator.installed_languages()
-        for c in dict.fromkeys(["pb", "en"] + installed):
+        for c in dict.fromkeys(["en", "pb"] + installed):
             self.lang.addItem(lang_name(c) + ("" if c in installed else t("  (baixar)")), c)
         if not installed:
             self.lang.addItem(t("Baixar tradutor…"), DOWNLOAD_MORE)

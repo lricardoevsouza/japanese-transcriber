@@ -5,14 +5,14 @@ da interface é "en". Textos com variáveis usam chaves: t("Ouvindo: {src}", src
 """
 from __future__ import annotations
 
-_lang = "pt"
+_lang = "en"
 
-LANGUAGES = [("pt", "Português"), ("en", "English")]
+LANGUAGES = [("en", "English"), ("pt", "Português")]
 
 
 def set_language(code: str) -> None:
     global _lang
-    _lang = code if code in ("pt", "en") else "pt"
+    _lang = code if code in ("pt", "en") else "en"
 
 
 def language() -> str:
