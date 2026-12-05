@@ -113,6 +113,10 @@ EN = {
     "Para escrever com kanji palavras transcritas em kana, o dicionário é necessário. Continuar mesmo assim?":
         "The dictionary is needed to write kana-transcribed words with kanji. Continue anyway?",
     "Excluir": "Delete",
+    "Excluir todas as sessões": "Delete all sessions",
+    "Pare de ouvir antes de excluir as sessões.": "Stop listening before deleting the sessions.",
+    "Excluir todas as {n} sessões, com todo o texto e áudio?\nEsta ação não pode ser desfeita.":
+        "Delete all {n} sessions, including all text and audio?\nThis action cannot be undone.",
     "Pare de ouvir antes de excluir esta sessão.": "Stop listening before deleting this session.",
     "Continuar gravando na sessão “{name}” ou criar uma nova?": "Keep recording in the session “{name}” or create a new one?",
     "Continuar esta": "Continue this one",

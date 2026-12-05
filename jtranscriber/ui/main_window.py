@@ -256,6 +256,15 @@ class MainWindow(QMainWindow):
         self.session_list.currentItemChanged.connect(self._session_selected)
         v.addWidget(self.session_list, 1)
 
+        clear_row = QHBoxLayout()
+        b_clear = QPushButton(t("Excluir todas as sessões"))
+        b_clear.setObjectName("ghost")
+        self._set_icon(b_clear, "trash", "muted", size=15)
+        b_clear.clicked.connect(self._delete_all_sessions)
+        clear_row.addWidget(b_clear)
+        clear_row.addStretch(1)
+        v.addLayout(clear_row)
+
         v.addWidget(divider())
         bottom = QHBoxLayout()
         b_set = QPushButton(t("Configurações"))
@@ -716,7 +725,8 @@ class MainWindow(QMainWindow):
             return
         r = QMessageBox.question(self, t("Excluir sessão"),
                                  t("Excluir a sessão “{name}” com todo o texto e áudio?\n"
-                                   "Esta ação não pode ser desfeita.", name=s.name))
+                                   "Esta ação não pode ser desfeita.", name=s.name),
+                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)   # Enter exclui
         if r != QMessageBox.Yes:
             return
         shown = self.session is s
@@ -734,6 +744,26 @@ class MainWindow(QMainWindow):
                 self.session_list.setCurrentRow(min(row, self.session_list.count() - 1))
             else:
                 self._session_selected(None)
+
+    def _delete_all_sessions(self):
+        if not self.session_list.count():
+            return
+        if self.engine.running:
+            QMessageBox.information(self, t("Excluir"), t("Pare de ouvir antes de excluir as sessões."))
+            return
+        r = QMessageBox.question(self, t("Excluir todas as sessões"),
+                                 t("Excluir todas as {n} sessões, com todo o texto e áudio?\n"
+                                   "Esta ação não pode ser desfeita.", n=self.session_list.count()),
+                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if r != QMessageBox.Yes:
+            return
+        self._stop_player()
+        for s in Session.list_all():
+            (self.sessions.get(s.id) or s).delete()
+        self.sessions.clear()
+        self.session = None
+        self._reload_sessions()
+        self._session_selected(None)
 
     # ================================================================ ouvir
     def _toggle_listen(self):

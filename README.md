@@ -47,7 +47,7 @@ Tudo fica em: macOS `~/Library/Application Support/JapaneseTranscriber` · Windo
 - Legenda flutuante: arraste para mover, canto inferior direito para redimensionar (ela fica fixa onde você deixar), roda do mouse para o tamanho da fonte, duplo clique para ocultar. Se ela sumir, use ⚙ → Aparência → Recentralizar legenda.
 - Ctrl + roda do mouse muda o tamanho do texto da sessão; Espaço toca/pausa (a reprodução fica bloqueada
   enquanto o app está gravando).
-- Para renomear ou excluir uma sessão, passe o mouse sobre ela na lista.
+- Para renomear ou excluir uma sessão, passe o mouse sobre ela na lista. Para apagar todas, use **Excluir todas as sessões** no rodapé da lista.
 
 ## Rodando e gerando o executável — `run.sh`
 
