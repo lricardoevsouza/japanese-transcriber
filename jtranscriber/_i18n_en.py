@@ -310,4 +310,6 @@ EN = {
     "{shown} de {n} palavras diferentes": "{shown} of {n} different words",
     "traduzindo significados…": "translating meanings…",
     "(sem entrada no dicionário)": "(not in the dictionary)",
+    "Escolha o que você quer transcrever": "Choose what you want to transcribe",
+    "O nome pode ter até o tamanho que cabe na lista de sessões": "The name can be as long as fits in the session list",
 }

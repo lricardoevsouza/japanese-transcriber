@@ -6,8 +6,9 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QStackedWidget, QVBoxLayout,
+    QApplication, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QStackedWidget, QVBoxLayout,
     QWidget,
 )
 
@@ -26,6 +27,39 @@ KINDS = (
 KIND_ICON = {k: ic for k, ic, _, _ in KINDS}
 
 
+# largura disponível para o nome na lista de sessões (barra de 270 px − margens − ícone do tipo)
+SESSION_NAME_PX = 194
+
+
+def _name_metrics() -> QFontMetrics:
+    f = QFont(QApplication.font())
+    f.setPixelSize(13)              # mesma fonte do nome na lista (QLabel#itemTitle)
+    f.setWeight(QFont.DemiBold)
+    return QFontMetrics(f)
+
+
+def limit_session_name(edit: QLineEdit) -> None:
+    """Não deixa o nome passar do que cabe na lista de sessões (corta o excesso ao digitar ou colar)."""
+    fm = _name_metrics()
+    edit.setToolTip(t("O nome pode ter até o tamanho que cabe na lista de sessões"))
+
+    def check(text: str):
+        if fm.horizontalAdvance(text) <= SESSION_NAME_PX:
+            return
+        pos = edit.cursorPosition()
+        while text and fm.horizontalAdvance(text) > SESSION_NAME_PX:
+            cut = max(0, min(pos, len(text)) - 1) if pos > 0 else len(text) - 1   # tira o que acabou de entrar
+            text = text[:cut] + text[cut + 1:]
+            pos = max(0, pos - 1)
+        edit.blockSignals(True)
+        edit.setText(text)
+        edit.setCursorPosition(pos)
+        edit.blockSignals(False)
+
+    edit.textChanged.connect(check)
+    check(edit.text())
+
+
 class NewSessionDialog(QDialog):
     """Nome da sessão + escolha do tipo (ouvir, anexar áudio, anexar vídeo)."""
 
@@ -38,32 +72,47 @@ class NewSessionDialog(QDialog):
         v.setSpacing(10)
         v.addWidget(QLabel(t("Nome da sessão:")))
         self.name = QLineEdit(datetime.now().strftime(t("Sessão %d/%m/%Y %H:%M")))
+        limit_session_name(self.name)
         self.name.selectAll()
         v.addWidget(self.name)
         v.addSpacing(6)
         v.addWidget(QLabel(t("O que você quer transcrever?")))
         tk = theme.current()
+        self._group = QButtonGroup(self)        # um tipo marcado por vez; confirma no OK
+        self._group.setExclusive(True)
         for kind, ic, title, desc in KINDS:
             b = QPushButton(f"  {t(title)}\n  {t(desc)}")
             b.setObjectName("kindButton")
+            b.setCheckable(True)
             b.setIcon(icon(ic, tk.text, 22))
             b.setIconSize(QSize(22, 22))
             b.setCursor(Qt.PointingHandCursor)
             b.setMinimumHeight(56)
+            b.setAutoDefault(False)
             b.clicked.connect(lambda _=False, k=kind: self._choose(k))
+            self._group.addButton(b)
             v.addWidget(b)
         cancel = QPushButton(t("Cancelar"))
+        cancel.setAutoDefault(False)
         cancel.clicked.connect(self.reject)
+        self.ok = QPushButton(t("OK"))
+        self.ok.setObjectName("primary")
+        self.ok.setDefault(True)
+        self.ok.setEnabled(False)
+        self.ok.setToolTip(t("Escolha o que você quer transcrever"))
+        self.ok.clicked.connect(self.accept)
         row = QHBoxLayout()
         row.addStretch(1)
         row.addWidget(cancel)
+        row.addWidget(self.ok)
         v.addSpacing(4)
         v.addLayout(row)
         self.setMinimumWidth(440)
 
     def _choose(self, kind: str):
         self.kind = kind
-        self.accept()
+        self.ok.setEnabled(True)
+        self.ok.setToolTip("")
 
     def session_name(self) -> str | None:
         return self.name.text().strip() or None

@@ -30,6 +30,7 @@ from .display_options import DisplayOptions
 from .icons import icon
 from .media_widgets import (
     AUDIO_FILTER, KIND_ICON, VIDEO_FILTER, FileProgress, NewSessionDialog, VideoPanel, VideoPlayer,
+    limit_session_name,
 )
 from .overlay import Overlay
 from .settings_dialog import TAB_TRANSLATION, SettingsDialog
@@ -63,25 +64,36 @@ def label(text: str, name: str = "") -> QLabel:
 
 
 class SessionItem(QWidget):
-    """Linha da lista de sessões: ponto vermelho quando gravando, nome e detalhes.
-    Ao passar o mouse aparecem os botões de renomear e excluir."""
+    """Linha da lista de sessões: ícone do tipo (ponto vermelho quando gravando), nome e detalhes.
+    Ao passar o mouse, os botões de renomear e excluir aparecem por cima do fim da linha; escondidos,
+    não ocupam espaço (o nome usa a largura toda)."""
 
     def __init__(self, sid: str, on_rename, on_delete):
         super().__init__()
         self.sid = sid
+        self._name = ""
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 8, 6, 8)
+        lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(10)
         self.dot = QLabel("●")
         self.dot.setFixedWidth(14)
         self.title = label("", "itemTitle")
         self.sub = label("", "itemSub")
+        for lbl in (self.title, self.sub):      # o texto se ajusta à largura (não alarga a lista)
+            lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         col = QVBoxLayout()
         col.setSpacing(2)
         col.addWidget(self.title)
         col.addWidget(self.sub)
         lay.addWidget(self.dot, 0, Qt.AlignTop)
         lay.addLayout(col, 1)
+        # botões flutuantes (fora do layout), com fundo que cobre o texto embaixo deles
+        self.actions = QWidget(self)
+        self.actions.setObjectName("itemActions")
+        self.actions.setAttribute(Qt.WA_StyledBackground, True)
+        al = QHBoxLayout(self.actions)
+        al.setContentsMargins(22, 0, 6, 0)
+        al.setSpacing(2)
         self.btn_rename = QPushButton()
         self.btn_rename.setToolTip(t("Renomear sessão"))
         self.btn_rename.clicked.connect(lambda: on_rename(self.sid))
@@ -93,7 +105,7 @@ class SessionItem(QWidget):
             b.setFixedSize(26, 26)
             b.setIconSize(QSize(15, 15))
             b.setCursor(Qt.PointingHandCursor)
-            lay.addWidget(b, 0, Qt.AlignVCenter)
+            al.addWidget(b)
         self.refresh_icons()
         self._show_actions(False)
 
@@ -103,13 +115,25 @@ class SessionItem(QWidget):
         self.btn_delete.setIcon(icon("trash", tk.red, 15))
 
     def _show_actions(self, on: bool):
-        # mantém o espaço reservado para o texto não "pular" quando os botões aparecem
-        for b in (self.btn_rename, self.btn_delete):
-            b.setEnabled(on)
-            if not on:
-                b.setIcon(QIcon())
+        self.actions.setVisible(on)
         if on:
-            self.refresh_icons()
+            self._place_actions()
+            self.actions.raise_()
+
+    def _place_actions(self):
+        self.actions.adjustSize()
+        w = self.actions.sizeHint().width()
+        self.actions.setGeometry(self.width() - w - 2, 0, w, self.height())
+
+    def _elide(self):
+        w = max(10, self.title.width())
+        self.title.setText(self.title.fontMetrics().elidedText(self._name, Qt.ElideRight, w))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+        if self.actions.isVisible():
+            self._place_actions()
 
     def enterEvent(self, e):
         self._show_actions(True)
@@ -121,7 +145,8 @@ class SessionItem(QWidget):
 
     def set(self, s: Session, live: bool, extra: str = ""):
         tk = theme.current()
-        self.title.setText(s.name)
+        self._name = s.name
+        self._elide()
         if live:
             self.sub.setText(t("Gravando") + f" · {fmt_time(s.duration)}")
         elif extra:
@@ -214,6 +239,7 @@ class MainWindow(QMainWindow):
 
         if self.settings.window_geometry:
             self.restoreGeometry(QByteArray.fromBase64(self.settings.window_geometry.encode()))
+        self._fit_to_screen()
         self._apply_options()
         self._reload_sessions()
         if self.session_list.count():
@@ -324,6 +350,31 @@ class MainWindow(QMainWindow):
         self.right_layout.setContentsMargins(4, 68, 16, 14) if video else self.right_layout.setContentsMargins(0, 0, 0, 0)
         self._fit_right_width()
         self._apply_panels()
+
+    def _fit_to_screen(self):
+        """Garante que a janela caiba na tela (a posição salva pode ser de um monitor maior ou que
+        não está mais conectado)."""
+        if self.isMaximized() or self.isFullScreen():
+            return
+        scr = QGuiApplication.screenAt(self.geometry().center()) or self.screen() or QGuiApplication.primaryScreen()
+        if scr is None:
+            return
+        av = scr.availableGeometry()
+        frame_w = max(0, self.frameGeometry().width() - self.width())
+        frame_h = max(0, self.frameGeometry().height() - self.height()) or 28   # barra de título
+        w = max(self.minimumWidth(), min(self.width(), av.width() - frame_w))
+        h = max(self.minimumHeight(), min(self.height(), av.height() - frame_h))
+        if (w, h) != (self.width(), self.height()):
+            self.resize(w, h)
+        x = min(max(self.x(), av.left()), av.right() + 1 - w - frame_w)
+        y = min(max(self.y(), av.top()), av.bottom() + 1 - h - frame_h)
+        self.move(max(av.left(), x), max(av.top(), y))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not getattr(self, "_fitted", False):     # com a moldura já conhecida, confere de novo
+            self._fitted = True
+            QTimer.singleShot(0, self._fit_to_screen)
 
     def _fit_right_width(self):
         if self._layout_kind == "video":
@@ -441,14 +492,12 @@ class MainWindow(QMainWindow):
         self.session_list.model().rowsMoved.connect(lambda *_: QTimer.singleShot(0, self._sessions_reordered))
         v.addWidget(self.session_list, 1)
 
-        clear_row = QHBoxLayout()
         b_clear = QPushButton(t("Excluir todas as sessões"))
-        b_clear.setObjectName("ghost")
-        self._set_icon(b_clear, "trash", "muted", size=15)
+        b_clear.setObjectName("deleteAll")
+        b_clear.setCursor(Qt.PointingHandCursor)
+        self._set_icon(b_clear, "trash", "red", size=16)
         b_clear.clicked.connect(self._delete_all_sessions)
-        clear_row.addWidget(b_clear)
-        clear_row.addStretch(1)
-        v.addLayout(clear_row)
+        v.addWidget(b_clear)
 
         v.addWidget(divider())
         bottom = QHBoxLayout()
@@ -1360,23 +1409,33 @@ class MainWindow(QMainWindow):
                 return None
             kind, name = dlg.kind, dlg.session_name()
         else:
-            name, ok = QInputDialog.getText(self, t("Nova sessão"), t("Nome da sessão:"),
-                                            text=datetime.now().strftime(t("Sessão %d/%m/%Y %H:%M")))
+            name, ok = self._ask_name(t("Nova sessão"), t("Nome da sessão:"),
+                                      datetime.now().strftime(t("Sessão %d/%m/%Y %H:%M")))
             if not ok:
                 return None
             name = name.strip() or None
         s = Session.create(name, kind=kind)
         self.sessions[s.id] = s
         self._reload_sessions(select_id=s.id)
-        if kind in ("audio", "video") and not self.engine.busy:
-            QTimer.singleShot(0, self._attach_file)     # já abre a escolha do arquivo
         return s
+
+    def _ask_name(self, title: str, prompt: str, text: str) -> tuple[str, bool]:
+        """Pede um nome de sessão limitado ao que cabe na lista de sessões."""
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.setLabelText(prompt)
+        dlg.setTextValue(text)
+        edit = dlg.findChild(QLineEdit)
+        if edit is not None:
+            limit_session_name(edit)
+        ok = bool(dlg.exec())
+        return dlg.textValue(), ok
 
     def _rename_session(self, sid: str | None = None):
         s = self.sessions.get(sid) if sid else self.session
         if not s:
             return
-        name, ok = QInputDialog.getText(self, t("Renomear"), t("Novo nome:"), text=s.name)
+        name, ok = self._ask_name(t("Renomear"), t("Novo nome:"), s.name)
         if ok and name.strip():
             s.rename(name.strip())
             if self.session is s:

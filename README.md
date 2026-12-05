@@ -50,8 +50,8 @@ O executável é gerado com `./run.sh build` (macOS) ou pelo GitHub Actions (Win
 
 **Primeiro uso**
 
-1. Clique em **+ Nova** e escolha **Ouvir áudio**, **Anexar áudio** ou **Anexar vídeo**. Em *Ouvir áudio*, clique em
-   **Ouvir** (cartão "Captura"); nos outros, escolha o arquivo (no vídeo, também dá para arrastá-lo para a janela).
+1. Clique em **+ Nova**, marque **Ouvir áudio**, **Anexar áudio** ou **Anexar vídeo** e clique em **OK** (o nome pode ter até o tamanho que cabe na lista). Em *Ouvir áudio*, clique em
+   **Ouvir** (cartão "Captura"); nos outros, clique em **Anexar áudio** (cartão "Arquivo de áudio") ou **Escolher vídeo…** (no vídeo, também dá para arrastá-lo para a janela).
    Na primeira vez o app baixa o modelo de transcrição, com barra de progresso (*small* ≈ 480 MB).
 2. **macOS:** o sistema pede a permissão **Gravação de Tela e Áudio do Sistema** — permita e reabra o app.
    (Com a tela bloqueada, o app usa a captura via Core Audio, que pede a permissão *Gravação de Áudio do Sistema*.)

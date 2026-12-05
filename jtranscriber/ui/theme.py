@@ -162,8 +162,15 @@ QPushButton#dropdown {{ background: {tk.card}; border: 1px solid {tk.border}; bo
                         padding: 5px 9px; min-height: 18px; }}
 QPushButton#dropdown:hover {{ background: {tk.card}; border-color: {tk.faint}; }}
 QFrame#filterPopup {{ background: {tk.card}; border: 1px solid {tk.border}; border-radius: 10px; }}
+QPushButton#deleteAll {{ background: transparent; color: {tk.red}; border: 1px solid {tk.border}; border-radius: 10px;
+                         padding: 9px 12px; font-weight: 600; }}
+QPushButton#deleteAll:hover {{ background: {"#3a1d1f" if tk.dark else "#fdecec"}; border-color: {tk.red}; }}
+#itemActions {{ border-radius: 10px;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 transparent, stop:0.3 {tk.hover},
+                                            stop:1 {tk.hover}); }}
 QPushButton#kindButton {{ text-align: left; padding: 8px 12px; border-radius: 10px; }}
 QPushButton#kindButton:hover {{ background: {tk.hover}; }}
+QPushButton#kindButton:checked {{ background: {tk.hover}; border: 2px solid {tk.accent}; padding: 7px 11px; }}
 QPushButton#rowButton {{ text-align: left; padding: 8px 10px; border-radius: 9px; }}
 
 /* ---------- chips (opções de exibição) */
