@@ -21,6 +21,7 @@ from ..config import Settings
 from ..dictionary import Dictionary
 from ..engine import Engine
 from ..i18n import t
+from ..paths import resource_path
 from ..sessions import Session
 from ..translation import Translator, lang_name
 from . import theme
@@ -365,9 +366,17 @@ class MainWindow(QMainWindow):
         v.setSpacing(12)
 
         top = QHBoxLayout()
-        logo = label("字", "logo")
+        logo = QLabel()                  # a mesma arte do ícone do app
         logo.setFixedSize(34, 34)
-        logo.setAlignment(Qt.AlignCenter)
+        pm = QPixmap(str(resource_path("assets", "logo.png")))
+        if not pm.isNull():
+            pm = pm.scaled(68, 68, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            pm.setDevicePixelRatio(2.0)
+            logo.setPixmap(pm)
+        else:
+            logo.setText("字")
+            logo.setObjectName("logo")
+            logo.setAlignment(Qt.AlignCenter)
         top.addWidget(logo)
         top.addWidget(label("Japanese Transcriber", "appName"), 1)
         v.addLayout(top)

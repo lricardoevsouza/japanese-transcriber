@@ -12,6 +12,7 @@ IS_WIN = sys.platform == "win32"
 datas = []
 for pkg in ("faster_whisper", "unidic_lite", "cutlet"):
     datas += collect_data_files(pkg)
+datas.append((str(ROOT / "assets" / "logo.png"), "assets"))     # logo da barra lateral
 
 binaries = []
 for pkg in ("ctranslate2", "fugashi", "sounddevice", "_sounddevice_data", "sentencepiece", "onnxruntime"):
