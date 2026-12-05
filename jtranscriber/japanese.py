@@ -55,11 +55,8 @@ def analyze(text: str, char_times: list[tuple[float, float]] | None = None) -> l
         kana = getattr(f, "kana", None) or ""
         if kana in ("*", ""):
             kana = surf
-        goshu = getattr(f, "goshu", "") or ""
         if KATAKANA_RE.match(surf):
             reading = surf
-        elif goshu == "外" and _HIRA_RE.match(surf) and KATAKANA_RE.match(kana):
-            reading = kana      # palavra estrangeira escrita em hiragana: てれび → テレビ
         elif pos1 in PUNCT_POS:
             reading = surf
         else:
@@ -96,9 +93,6 @@ def analyze(text: str, char_times: list[tuple[float, float]] | None = None) -> l
                 tok["t0"] = round(char_times[off][0], 3)
                 tok["t1"] = round(char_times[max(off, end)][1], 3)
             pos = off + len(surf)
-        if goshu == "外" and _HIRA_RE.match(surf) and KATAKANA_RE.match(kana):
-            tok["o"] = surf
-            tok["s"] = kana
         tokens.append(tok)
     return tokens
 
@@ -153,40 +147,6 @@ def kana_line(tokens: list[dict]) -> str:
 
 def romaji_line(tokens: list[dict]) -> str:
     return _joined(tokens, "r")
-
-
-# ---------------------------------------------------------------- kana → kanji
-_KANJIFY_POS = {"名詞", "動詞", "形容詞", "副詞", "代名詞"}
-_HIRA_RE = re.compile(r"^[\u3041-\u309fー]+$")
-
-
-def kanjify(tokens: list[dict], dictionary) -> bool:
-    """Escreve com kanji palavras que o Whisper deixou só em hiragana (けさ → 今朝),
-    apenas quando o dicionário indica que a forma com kanji é comum e não 'geralmente em kana'.
-    Guarda o original em 'o'. Retorna True se algo mudou."""
-    if dictionary is None or not dictionary.installed():
-        return False
-    changed = False
-    for t in tokens:
-        surf, std = t.get("s", ""), t.get("lk")
-        if not std or not _HIRA_RE.match(surf) or t.get("p") not in _KANJIFY_POS:
-            continue
-        if t.get("p2") in ("非自立可能", "固有名詞") or len(surf) < 2 and t.get("p2") != "数詞":
-            continue
-        base = t.get("l", surf)
-        if not dictionary.prefers_kanji(std, kata_to_hira(t.get("k", "")) if t.get("p") not in ("動詞", "形容詞") else base):
-            continue
-        # troca o radical mantendo a terminação flexionada: たべ(たべる/食べる) → 食べ
-        suf = 0
-        while suf < min(len(base), len(std)) and base[-1 - suf] == std[-1 - suf]:
-            suf += 1
-        stem_kana, stem_kanji = base[:len(base) - suf], std[:len(std) - suf]
-        if not stem_kana or not surf.startswith(stem_kana) or not has_kanji(stem_kanji):
-            continue
-        t["o"] = surf
-        t["s"] = stem_kanji + surf[len(stem_kana):]
-        changed = True
-    return changed
 
 
 def looks_incomplete(text: str) -> bool:

@@ -178,23 +178,6 @@ class Dictionary:
         results.sort(key=lambda d: d["_score"])
         return results[:limit]
 
-    def prefers_kanji(self, kanji: str, kana: str) -> bool:
-        """True se `kanji` é uma forma comum de escrever `kana` e a palavra não é 'geralmente em kana'."""
-        if not self.installed():
-            return False
-        rows = self._db().execute(
-            "SELECT e.common, e.data FROM keys k JOIN entries e ON e.id=k.entry_id WHERE k.key=? AND k.is_kanji=1",
-            (kanji,)).fetchall()
-        for common, data in rows:
-            d = json.loads(data)
-            if not common or kana not in d["r"]:
-                continue
-            first = d["s"][0] if d["s"] else {}
-            if "uk" in first.get("m", []):
-                return False
-            return True
-        return False
-
     def kanji(self, ch: str) -> dict | None:
         if not self.installed():
             return None

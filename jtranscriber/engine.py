@@ -481,12 +481,7 @@ class Engine(QObject):
     def _analyze_partial(self, text: str) -> list:
         if not text:
             return []
-        tokens = japanese.analyze(text)
-        try:
-            japanese.kanjify(tokens, self.dictionary)
-        except Exception:
-            pass
-        return tokens
+        return japanese.analyze(text)
 
     def _set_partial(self, session: Session, text: str, tokens: list):
         self.partial.emit(session.id, text, tokens)
@@ -577,16 +572,12 @@ class Engine(QObject):
         char_times = char_times[lead:lead + len(text)]
         break_chars = {c - lead for c in break_chars}
         tokens = japanese.analyze(text, char_times)
-        # marca tokens que terminam num fim de segmento do Whisper (antes de mudar a escrita)
+        # marca tokens que terminam num fim de segmento do Whisper
         pos = 0
         for t in tokens:
             pos += len(t.get("o", t["s"]))
             if pos - 1 in break_chars:
                 t["_br"] = True
-        try:
-            japanese.kanjify(tokens, self.dictionary)   # けさ → 今朝 (melhora leitura e tradução)
-        except Exception:
-            log.exception("kanjify")
         # divide em frases (。！？) para facilitar a leitura e a tradução
         groups, cur = [], []
         for n, t in enumerate(tokens):
@@ -681,8 +672,8 @@ class Engine(QObject):
 
     # ------------------------------------------------------------------ reprocessar
     def reprocess_session(self, session: Session):
-        """Refaz a análise (palavras, kana→kanji, romaji) dos segmentos de uma sessão e apaga as
-        traduções para que sejam refeitas com o tradutor atual. Usa os tempos já salvos."""
+        """Refaz a análise (palavras, kana, romaji) dos segmentos de uma sessão a partir do texto original
+        do Whisper e apaga as traduções para que sejam refeitas com o tradutor atual. Usa os tempos já salvos."""
         def run():
             try:
                 words = 0
@@ -694,7 +685,6 @@ class Engine(QObject):
                         for _ in tk.get("o", tk["s"]):
                             char_times.append((tk.get("t0", seg["start"]), tk.get("t1", seg["end"])))
                     tokens = japanese.analyze(text, char_times if len(char_times) == len(text) else None)
-                    japanese.kanjify(tokens, self.dictionary)
                     new_text = "".join(tk["s"] for tk in tokens)
                     session.update_segment(seg["id"], {"tokens": tokens, "text": new_text, "translations": {}},
                                            replace=True)

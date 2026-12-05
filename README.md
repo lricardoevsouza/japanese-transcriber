@@ -32,7 +32,7 @@ ou transcreve um **arquivo de áudio ou vídeo** que você anexar:
   na forma de dicionário, com a quantidade de palavras diferentes, classe (verbo, substantivo, adjetivo…), nível do
   **JLPT** quando houver, kana, romaji e significado — usando as mesmas opções de "Exibir". Os menus **Categorias** e
   **JLPT** escolhem o que mostrar; a busca e o dicionário (clique na palavra) funcionam como na transcrição.
-- Palavras que o Whisper escreve só em kana ganham kanji quando é a escrita usual (けさ → 今朝); sessões antigas podem ser atualizadas com **Reprocessar texto e tradução**.
+- O texto em japonês é exatamente o que o Whisper escreveu (o app não troca kana por kanji nem hiragana por katakana); **Reprocessar texto e tradução** refaz kana, romaji e tradução — em sessões antigas, também desfaz essas trocas feitas por versões anteriores.
 - Reproduza o áudio da sessão com a **palavra falada destacada em tempo real**; clique no horário para ouvir daquele ponto.
   O botão **Mostrar áudio no computador** abre a pasta da sessão com o arquivo de áudio selecionado.
 - Interface em **inglês (padrão) ou português** e tema **claro, escuro ou automático** (⚙ Configurações → Geral).
