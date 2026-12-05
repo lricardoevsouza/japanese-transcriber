@@ -48,6 +48,8 @@ Tudo fica em: macOS `~/Library/Application Support/JapaneseTranscriber` · Windo
 - Ctrl + roda do mouse muda o tamanho do texto da sessão; Espaço toca/pausa (a reprodução fica bloqueada
   enquanto o app está gravando).
 - Para renomear ou excluir uma sessão, passe o mouse sobre ela na lista. Para apagar todas, use **Excluir todas as sessões** no rodapé da lista.
+- Os ícones de painel ao lado do título escondem a lista de sessões (⌘B / Ctrl+B) e o painel da direita
+  (⌘⌥B / Ctrl+Alt+B); a seta de cada cartão da direita o minimiza.
 
 ## Rodando e gerando o executável — `run.sh`
 

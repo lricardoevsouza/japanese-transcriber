@@ -9,7 +9,8 @@ from PySide6.QtCore import QByteArray, QProcess, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSlider, QTabWidget, QVBoxLayout,
+    QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QTabWidget,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -198,10 +199,69 @@ class MainWindow(QMainWindow):
         h = QHBoxLayout(root)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
-        h.addWidget(self._build_sidebar())
+        self.sidebar = self._build_sidebar()
+        h.addWidget(self.sidebar)
         h.addWidget(self._build_main(), 1)
-        h.addWidget(self._build_right())
+        self.right_panel = self._build_right()
+        h.addWidget(self.right_panel)
         self.setCentralWidget(root)
+        self._apply_panels()
+
+    # ---- painéis laterais e cartões minimizáveis
+    def _toggle_panel(self, which: str):
+        attr = "show_sidebar" if which == "left" else "show_right_panel"
+        setattr(self.settings, attr, not getattr(self.settings, attr))
+        self.settings.save()
+        self._apply_panels()
+
+    def _apply_panels(self):
+        s = self.settings
+        self.sidebar.setVisible(s.show_sidebar)
+        self.right_panel.setVisible(s.show_right_panel)
+        self.main_layout.setContentsMargins(20, 16, 12 if s.show_right_panel else 20, 14)
+        self.btn_left.setToolTip(t("Esconder sessões") if s.show_sidebar else t("Mostrar sessões"))
+        self.btn_right.setToolTip(t("Esconder painel da direita") if s.show_right_panel
+                                  else t("Mostrar painel da direita"))
+
+    def _card_header(self, key: str, cl: QVBoxLayout, title: str) -> tuple[QHBoxLayout, QVBoxLayout]:
+        """Cabeçalho de cartão com seta para minimizar. Retorna (linha do cabeçalho, layout do corpo);
+        o corpo some quando o cartão é minimizado, o cabeçalho continua visível."""
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        arrow = QPushButton()
+        arrow.setObjectName("ghost")
+        arrow.setFixedSize(24, 24)
+        arrow.setCursor(Qt.PointingHandCursor)
+        row.addWidget(arrow)
+        row.addWidget(label(title, "cardTitle"))
+        row.addStretch(1)
+        cl.addLayout(row)
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(cl.spacing())
+        cl.addWidget(body)
+        # minimizado, o cartão encolhe até o cabeçalho em vez de esticar
+        cl.parentWidget().setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+
+        def apply():
+            collapsed = key in self.settings.collapsed_cards
+            body.setVisible(not collapsed)
+            self._set_icon(arrow, "chevron-right" if collapsed else "chevron-down", "muted", 16)
+            arrow.setToolTip(t("Expandir") if collapsed else t("Minimizar"))
+
+        def toggle():
+            cards = self.settings.collapsed_cards
+            if key in cards:
+                cards.remove(key)
+            else:
+                cards.append(key)
+            self.settings.save()
+            apply()
+
+        arrow.clicked.connect(toggle)
+        apply()
+        return row, bl
 
     def _set_icon(self, btn, name: str, role: str = "text", size: int = 18):
         """Define um ícone e lembra dele para recolorir quando o tema mudar."""
@@ -288,14 +348,27 @@ class MainWindow(QMainWindow):
         v = QVBoxLayout(main)
         v.setContentsMargins(20, 16, 12, 14)
         v.setSpacing(12)
+        self.main_layout = v
 
-        # ---- cabeçalho: título da sessão · gravando + cronômetro · ouvir
+        # ---- cabeçalho: esconder sessões · título da sessão · esconder painel da direita
         head = QHBoxLayout()
         head.setSpacing(8)
+        self.btn_left = QPushButton()
+        self.btn_left.setObjectName("ghost")
+        self.btn_left.setShortcut(QKeySequence("Ctrl+B"))
+        self._set_icon(self.btn_left, "panel-left", "muted", 18)
+        self.btn_left.clicked.connect(lambda: self._toggle_panel("left"))
+        head.addWidget(self.btn_left)
         self.lbl_name = label(t("Nenhuma sessão"), "sessionTitle")
         self.lbl_name.setMinimumHeight(40)
         head.addWidget(self.lbl_name)
         head.addStretch(1)
+        self.btn_right = QPushButton()
+        self.btn_right.setObjectName("ghost")
+        self.btn_right.setShortcut(QKeySequence("Ctrl+Alt+B"))
+        self._set_icon(self.btn_right, "panel-right", "muted", 18)
+        self.btn_right.clicked.connect(lambda: self._toggle_panel("right"))
+        head.addWidget(self.btn_right)
         v.addLayout(head)
 
         # ---- cartão principal: reprodução · opções · texto
@@ -394,14 +467,12 @@ class MainWindow(QMainWindow):
 
         # ---- captura
         c, cl = card()
-        crow = QHBoxLayout()
-        crow.addWidget(label(t("Captura"), "cardTitle"))
-        crow.addStretch(1)
+        crow, body = self._card_header("capture", cl, t("Captura"))
         self.lbl_timer = label("", "timer")      # "● Gravando  00:12" (indicador + cronômetro)
         self.lbl_timer.setTextFormat(Qt.RichText)
         self.lbl_timer.setToolTip(t("Tempo de áudio escutado"))
         crow.addWidget(self.lbl_timer)
-        cl.addLayout(crow)
+        cl = body
         self.source = QComboBox()
         self.source.setToolTip(t("De onde vem o áudio"))
         self._fill_sources()
@@ -428,16 +499,14 @@ class MainWindow(QMainWindow):
 
         # ---- legenda flutuante
         c, cl = card()
-        hrow = QHBoxLayout()
-        hrow.addWidget(label(t("Legenda flutuante"), "cardTitle"))
-        hrow.addStretch(1)
+        hrow, body = self._card_header("overlay", cl, t("Legenda flutuante"))
         self.ov_switch = QCheckBox()
         self.ov_switch.setObjectName("switch")
         self.ov_switch.setToolTip(t("Mostra a transcrição sobre qualquer janela enquanto ouve"))
         self.ov_switch.setChecked(s.overlay_enabled)
         self.ov_switch.toggled.connect(self._overlay_toggled)
         hrow.addWidget(self.ov_switch)
-        cl.addLayout(hrow)
+        cl = body
         note = label(t("O que aparece na legenda sobre as outras janelas:"), "small")
         note.setWordWrap(True)
         cl.addWidget(note)
@@ -449,7 +518,7 @@ class MainWindow(QMainWindow):
 
         # ---- áudio da sessão
         c, cl = card(spacing=6)
-        cl.addWidget(label(t("Áudio da sessão"), "cardTitle"))
+        _, cl = self._card_header("audio", cl, t("Áudio da sessão"))
         self.btn_reveal = QPushButton(t("Mostrar áudio no computador"))
         self.btn_reveal.setObjectName("rowButton")
         self.btn_reveal.setToolTip(t("Abre a pasta da sessão com o arquivo de áudio selecionado"))

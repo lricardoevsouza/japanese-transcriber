@@ -114,6 +114,12 @@ EN = {
         "The dictionary is needed to write kana-transcribed words with kanji. Continue anyway?",
     "Excluir": "Delete",
     "Excluir todas as sessões": "Delete all sessions",
+    "Esconder sessões": "Hide sessions",
+    "Mostrar sessões": "Show sessions",
+    "Esconder painel da direita": "Hide right panel",
+    "Mostrar painel da direita": "Show right panel",
+    "Expandir": "Expand",
+    "Minimizar": "Minimize",
     "Pare de ouvir antes de excluir as sessões.": "Stop listening before deleting the sessions.",
     "Excluir todas as {n} sessões, com todo o texto e áudio?\nEsta ação não pode ser desfeita.":
         "Delete all {n} sessions, including all text and audio?\nThis action cannot be undone.",
