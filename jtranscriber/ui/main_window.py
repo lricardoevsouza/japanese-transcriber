@@ -5,11 +5,11 @@ import subprocess
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import QByteArray, QProcess, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QByteArray, QEvent, QProcess, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QFileDialog, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QTabWidget,
+    QFileDialog, QLineEdit, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -252,6 +252,35 @@ class MainWindow(QMainWindow):
         self.btn_left.setToolTip(t("Esconder sessões") if s.show_sidebar else t("Mostrar sessões"))
         self.btn_right.setToolTip(t("Esconder painel da direita") if s.show_right_panel
                                   else t("Mostrar painel da direita"))
+
+    # ---- busca no texto
+    def _toggle_search(self, on: bool):
+        self.search_bar.setVisible(on)
+        if on:
+            self.search_edit.setFocus()
+            self.search_edit.selectAll()
+            self.view.search(self.search_edit.text().strip())
+        else:
+            self.view.search("")
+            self.view.setFocus()
+
+    def _on_search_changed(self, cur: int, total: int):
+        if not self.search_edit.text().strip():
+            self.lbl_search.setText("")
+        elif total == 0:
+            self.lbl_search.setText(t("Nenhum resultado"))
+        else:
+            self.lbl_search.setText(t("{i} de {n}", i=cur, n=total))
+
+    def eventFilter(self, obj, e):
+        if obj is getattr(self, "search_edit", None) and e.type() == QEvent.KeyPress:
+            if e.key() == Qt.Key_Escape:
+                self.btn_search.setChecked(False)
+                return True
+            if e.key() in (Qt.Key_Return, Qt.Key_Enter) and e.modifiers() & Qt.ShiftModifier:
+                self.view.search_step(-1)
+                return True
+        return super().eventFilter(obj, e)
 
     def _apply_layout(self, kind: str | None):
         """Monta a tela conforme o tipo da sessão aberta:
@@ -521,12 +550,56 @@ class MainWindow(QMainWindow):
         self.btn_reveal_video.hide()
         self._wire_opts(self.sess_opts)
         orow.addWidget(self.sess_opts, 1)      # ocupa a largura toda: o layout interno quebra linha se preciso
+        self.btn_search = QPushButton()        # lupa: abre a barra de busca
+        self.btn_search.setObjectName("ghost")
+        self.btn_search.setToolTip(t("Buscar no texto (Ctrl+F)"))
+        self.btn_search.setCheckable(True)
+        self._set_icon(self.btn_search, "search", "muted", 17)
+        self.btn_search.toggled.connect(self._toggle_search)
+        orow.addWidget(self.btn_search, 0, Qt.AlignTop)
         cv.addLayout(orow)
+
+        # ---- barra de busca (escondida até clicar na lupa)
+        self.search_bar = QWidget()
+        sbl = QHBoxLayout(self.search_bar)
+        sbl.setContentsMargins(0, 0, 0, 0)
+        sbl.setSpacing(6)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText(t("Buscar no texto…"))
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(lambda q: self.view.search(q.strip()))
+        self.search_edit.returnPressed.connect(lambda: self.view.search_step(+1))
+        self.search_edit.installEventFilter(self)
+        sbl.addWidget(self.search_edit, 1)
+        self.lbl_search = label("", "small")
+        sbl.addWidget(self.lbl_search)
+        for name, tip, step in (("chevron-up", t("Anterior (Shift+Enter)"), -1),
+                                ("chevron-down", t("Próximo (Enter)"), +1)):
+            b = QPushButton()
+            b.setObjectName("ghost")
+            b.setToolTip(tip)
+            self._set_icon(b, name, "muted", 16)
+            b.clicked.connect(lambda _=False, st=step: self.view.search_step(st))
+            sbl.addWidget(b)
+        b = QPushButton()
+        b.setObjectName("ghost")
+        b.setToolTip(t("Fechar (Esc)"))
+        self._set_icon(b, "x", "muted", 16)
+        b.clicked.connect(lambda: self.btn_search.setChecked(False))
+        sbl.addWidget(b)
+        self.search_bar.hide()
+        cv.addWidget(self.search_bar)
+        find = QAction(self)
+        find.setShortcut(QKeySequence.Find)
+        find.triggered.connect(lambda: (self.btn_search.setChecked(True), self.search_edit.setFocus(),
+                                        self.search_edit.selectAll()))
+        self.addAction(find)
 
         self.view = TranscriptView()
         self.view.setObjectName("transcript")
         self.view.base_size = self.settings.transcript_font
         self.view.tokenClicked.connect(self._token_clicked)
+        self.view.searchChanged.connect(self._on_search_changed)
         self.view.seekRequested.connect(lambda sec: self._seek(sec, play=True))
         cv.addWidget(self.view, 1)
         hint = label(t("Clique numa palavra para ver o significado · clique no horário para ouvir daquele "

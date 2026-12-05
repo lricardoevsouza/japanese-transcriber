@@ -161,15 +161,19 @@ def _trim_extra(src: str, out: str) -> str:
     return re.sub(r"\s+[-–—]\s*$", "", out).strip()
 
 
-# fim de fala seguido de vírgula: partícula final (か, ね, よ…) ou "し" de enumeração/motivo depois de um
-# predicado (必要だし、 / 高いし、 / ありますし、) — juntas, o NLLB costuma ignorar a 2ª fala
-_UTTERANCE_END = re.compile(r"(?<=[かねよなわぞさ][、,])|(?<=[だでたいるすくうつ]し[、,])")
+# fim de fala seguido de vírgula: partícula final (か, ね, よ…) — juntas, o NLLB costuma se perder
+_UTTERANCE_END = re.compile(r"(?<=[かねよなわぞさ][、,])")
+# "し" de enumeração/motivo depois de um predicado (必要だし、 / 高いし、 / ありますし、): às vezes o NLLB
+# ignora o que vem depois ("…必要だし、ブルド、大丈夫か?"), mas às vezes a frase inteira sai melhor
+# ("人も多いし、ホテルも高い" → "…, and hotels are expensive"). As duas formas são traduzidas e escolhidas.
+_SHI_CLAUSE = re.compile(r"(?<=[だでたいるすくうつ]し[、,])")
+SHORTER_RATIO = 0.75   # a frase inteira "perdeu um pedaço" se a tradução ficar < 75% da dividida
 
 
-def split_ja_utterances(text: str) -> list[str]:
+def split_ja_utterances(text: str, pattern: re.Pattern = _UTTERANCE_END) -> list[str]:
     """Divide em falas: uma partícula final (か, ね, よ…) seguida de vírgula encerra uma fala.
     Partes muito curtas ficam junto da anterior."""
-    parts = [p.strip() for p in _UTTERANCE_END.split(text) if p.strip()]
+    parts = [p.strip() for p in pattern.split(text) if p.strip()]
     out: list[str] = []
     for p in parts:
         if out and len(p.rstrip("、,。！？!?")) < 3:
@@ -237,16 +241,33 @@ class Translator:
     def translate_batch(self, texts: list[str], lang: str) -> list[str]:
         """Traduz frases em japonês. Falas curtas emendadas por vírgula (そうなんですか、楽しみですね)
         são traduzidas separadamente e juntadas: juntas, o NLLB costuma se perder."""
-        pieces, owners = [], []
+        pieces, owners = [], []            # (fala, índice da frase, alternativa dividida por "し、"?)
+        alt_of: dict[int, list[str]] = {}    # fala inteira → pedaços divididos por "し、"
         for i, text in enumerate(texts):
             for part in split_ja_utterances(text):
                 pieces.append(part)
-                owners.append(i)
+                owners.append((i, False))
+                shi = split_ja_utterances(part, _SHI_CLAUSE)
+                if len(shi) > 1:
+                    alt_of[len(pieces) - 1] = shi
+                    for sp in shi:
+                        pieces.append(sp)
+                        owners.append((i, True))
         outs = self.nllb.translate(pieces, "ja", lang) if pieces else []
         joined = [[] for _ in texts]
-        for i, o in zip(owners, outs):
-            if o:
-                joined[i].append(o)
+        k = 0
+        while k < len(pieces):
+            i, _ = owners[k]
+            out = outs[k]
+            if k in alt_of:
+                n = len(alt_of[k])
+                split_out = " ".join(o for o in outs[k + 1:k + 1 + n] if o)
+                if len(out) < SHORTER_RATIO * len(split_out):
+                    out = split_out           # a frase inteira perdeu a 2ª parte: usa a dividida
+                k += n
+            if out:
+                joined[i].append(out)
+            k += 1
         return [" ".join(parts) for parts in joined]
 
     def can_translate_from_en(self, lang: str) -> bool:

@@ -25,6 +25,7 @@ def fmt_time(t: float) -> str:
 class TranscriptView(QTextBrowser):
     tokenClicked = Signal(int, int, QPoint)   # índice do segmento, índice do token, posição global
     seekRequested = Signal(float)
+    searchChanged = Signal(int, int)          # resultado atual (0 = nenhum), total
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -45,6 +46,10 @@ class TranscriptView(QTextBrowser):
         self._partial_tokens: list = []
         self._partial_tr = ""
         self._hl_key = None
+        self._play_sels: list = []               # destaque da reprodução
+        self._query = ""                         # busca
+        self._matches: list[tuple[int, int]] = []
+        self._match_idx = -1
         self._apply_colors()
 
     # ------------------------------------------------------------------ aparência
@@ -58,6 +63,8 @@ class TranscriptView(QTextBrowser):
         self.c_partial = QColor(tk.muted)
         self.c_hl = QColor(tk.highlight)
         self.c_seg_hl = QColor(tk.seg_highlight)
+        self.c_match = QColor("#5a3412" if tk.dark else "#fed7aa")         # resultados da busca
+        self.c_match_cur = QColor("#c2410c" if tk.dark else "#fb923c")     # resultado atual
 
     def set_font_size(self, size: int):
         self.base_size = size
@@ -119,6 +126,7 @@ class TranscriptView(QTextBrowser):
             cur.movePosition(QTextCursor.End)
             self._partial_pos = cur.position()
         self._insert_partial(cur)
+        self._refresh_search()
         if follow:
             self.scroll_to_end()
 
@@ -174,6 +182,7 @@ class TranscriptView(QTextBrowser):
         self._insert_partial(cur)
         cur.endEditBlock()
         self._hl_key = None
+        self._refresh_search()
 
     def _render_segment(self, cur: QTextCursor, i: int, seg: dict):
         # posição antes da quebra de linha: remover a partir daqui não deixa linhas vazias
@@ -244,7 +253,8 @@ class TranscriptView(QTextBrowser):
     def highlight_time(self, t: float | None, scroll=True):
         if t is None or not self._starts:
             if self._hl_key is not None:
-                self.setExtraSelections([])
+                self._play_sels = []
+                self._apply_selections()
                 self._hl_key = None
             return
         i = bisect.bisect_right(self._starts, t) - 1
@@ -298,6 +308,72 @@ class TranscriptView(QTextBrowser):
                 if rect.top() < 0 or rect.bottom() > vh * 0.75:
                     sb = self.verticalScrollBar()
                     sb.setValue(sb.value() + rect.top() - int(vh * 0.3))
+        self._play_sels = sels
+        self._apply_selections()
+
+    # ------------------------------------------------------------------ busca
+    def search(self, query: str) -> None:
+        """Destaca todas as ocorrências (em japonês, kana, romaji e tradução) e vai para a primeira."""
+        self._query = query
+        self._find_all()
+        self._match_idx = 0 if self._matches else -1
+        self._apply_selections()
+        self._scroll_to_match()
+        self.searchChanged.emit(self._match_idx + 1, len(self._matches))
+
+    def search_step(self, delta: int) -> None:
+        """Próximo (+1) ou anterior (−1) resultado, voltando ao início/fim."""
+        if not self._matches:
+            return
+        self._match_idx = (self._match_idx + delta) % len(self._matches)
+        self._apply_selections()
+        self._scroll_to_match()
+        self.searchChanged.emit(self._match_idx + 1, len(self._matches))
+
+    def _find_all(self):
+        self._matches = []
+        if not self._query:
+            return
+        c = self.document().find(self._query, 0)
+        while not c.isNull() and len(self._matches) < 5000:
+            self._matches.append((c.selectionStart(), c.selectionEnd()))
+            c = self.document().find(self._query, c)
+
+    def _refresh_search(self):
+        """O texto mudou (frase nova, tradução, opções): refaz a busca mantendo o resultado atual."""
+        if not self._query:
+            return
+        n_old = len(self._matches)
+        self._find_all()
+        if self._matches:
+            self._match_idx = min(max(self._match_idx, 0), len(self._matches) - 1)
+        else:
+            self._match_idx = -1
+        self._apply_selections()
+        if len(self._matches) != n_old:
+            self.searchChanged.emit(self._match_idx + 1, len(self._matches))
+
+    def _scroll_to_match(self):
+        if self._match_idx < 0:
+            return
+        c = QTextCursor(self.document())
+        c.setPosition(self._matches[self._match_idx][0])
+        rect = self.cursorRect(c)
+        vh = self.viewport().height()
+        if rect.top() < 0 or rect.bottom() > vh:
+            sb = self.verticalScrollBar()
+            sb.setValue(sb.value() + rect.top() - int(vh * 0.4))
+
+    def _apply_selections(self):
+        sels = list(self._play_sels)
+        for n, (a, b) in enumerate(self._matches):
+            s = QTextEdit.ExtraSelection()
+            c = QTextCursor(self.document())
+            c.setPosition(a)
+            c.setPosition(b, QTextCursor.KeepAnchor)
+            s.cursor = c
+            s.format.setBackground(self.c_match_cur if n == self._match_idx else self.c_match)
+            sels.append(s)
         self.setExtraSelections(sels)
 
     # ------------------------------------------------------------------ utilidades

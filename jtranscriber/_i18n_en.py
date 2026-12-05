@@ -285,4 +285,11 @@ EN = {
     "Reprocessar": "Reprocess",
     "Mostrar no computador": "Show on computer",
     "Abre a pasta da sessão com o arquivo de vídeo selecionado": "Opens the session folder with the video file selected",
+    "Buscar no texto (Ctrl+F)": "Search the text (Ctrl+F)",
+    "Buscar no texto…": "Search the text…",
+    "Anterior (Shift+Enter)": "Previous (Shift+Enter)",
+    "Próximo (Enter)": "Next (Enter)",
+    "Fechar (Esc)": "Close (Esc)",
+    "Nenhum resultado": "No results",
+    "{i} de {n}": "{i} of {n}",
 }

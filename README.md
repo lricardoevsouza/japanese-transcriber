@@ -64,6 +64,8 @@ Tudo fica em: macOS `~/Library/Application Support/JapaneseTranscriber` · Windo
 - Legenda flutuante: arraste para mover, canto inferior direito para redimensionar (ela fica fixa onde você deixar), roda do mouse para o tamanho da fonte, duplo clique para ocultar. Se ela sumir, use ⚙ → Aparência → Recentralizar legenda.
 - Ctrl + roda do mouse muda o tamanho do texto da sessão; Espaço toca/pausa (a reprodução fica bloqueada
   enquanto o app está gravando).
+- A lupa ao lado de "Exibir" (⌘F / Ctrl+F) abre a busca no texto da sessão (japonês, kana, romaji e tradução):
+  mostra quantos resultados há, Enter vai para o próximo, Shift+Enter volta e Esc fecha.
 - O ícone ao lado de cada sessão na lista mostra o tipo (microfone, arquivo de áudio ou vídeo).
 - Arraste as sessões na lista para reordená-las (a ordem fica salva; sessões novas entram no topo).
 - Para renomear ou excluir uma sessão, passe o mouse sobre ela na lista. Para apagar todas, use **Excluir todas as sessões** no rodapé da lista.
