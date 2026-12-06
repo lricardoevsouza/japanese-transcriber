@@ -397,6 +397,8 @@ class Translator:
         eid = self.engine_id(lang)
         if eid == "nllb" or (quick and self.nllb.installed()):
             return self._nllb_batch(texts, lang)
+        if quick:       # sem NLLB, a frase provisória fica sem tradução (o LLM é lento demais para ela)
+            return [""] * len(texts)
         key = eid.split(":", 1)[1]
         ctx = [(ja, tr) for ja, tr in (context or []) if ja.strip() and tr][-LLM_CONTEXT_LINES:]
         out = []

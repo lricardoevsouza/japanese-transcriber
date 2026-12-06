@@ -21,6 +21,11 @@ ou transcreve um **arquivo de áudio ou vídeo** que você anexar:
   o LLM não consegue traduzir (um nome solto, por exemplo) viram romaji ou ficam com o NLLB.
   No Windows, por enquanto, o tradutor LLM não vem instalado (o llama.cpp precisa ser compilado lá).
 - **Legenda flutuante** sobre qualquer janela, enquanto você assiste.
+- **Uma tarefa pesada por vez:** ouvir, transcrever um arquivo, reprocessar e traduzir uma sessão não rodam juntos
+  (disputariam o processador/GPU e tudo ficaria lento). Enquanto uma roda, os botões que começariam outra e a troca
+  de idioma ficam travados; navegar, ler e reproduzir sessões continua livre. A tarefa em andamento aparece num
+  cartão na barra lateral (acima de "Excluir todas as sessões"), com o andamento, uma seta para abrir a sessão dela
+  e, na tradução, um **X** para cancelar (o já traduzido fica salvo; reabrir a sessão continua de onde parou).
 - **Três tipos de sessão** (escolhidos em **+ Nova**):
   - **Ouvir áudio** — transcreve em tempo real o que toca no computador (cartões *Captura*, *Legenda flutuante* e
     *Áudio da sessão* à direita). Depois, ao reproduzir o áudio gravado, a legenda flutuante acompanha a frase falada.

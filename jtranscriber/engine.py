@@ -83,6 +83,8 @@ class Engine(QObject):
     reprocessed = Signal(str)             # session_id
     file_progress = Signal(str, float, str)   # session_id, fração (−1 = indeterminado), mensagem
     file_state = Signal(str, bool)        # session_id, transcrevendo arquivo?
+    task_changed = Signal()               # começou/terminou reprocessar ou traduzir uma sessão
+    task_progress = Signal(str, str, int, int)   # session_id, idioma, frases feitas, total
 
     def __init__(self, settings: Settings, translator: Translator, dictionary=None):
         super().__init__()
@@ -101,6 +103,10 @@ class Engine(QObject):
         self._partial_slot = None          # (session, texto) mais recente a traduzir provisoriamente
         self._partial_lock = threading.Lock()
         self._file_session: Session | None = None   # arquivo sendo transcrito
+        self._task: str | None = None           # reprocess | translate
+        self._task_sid: str | None = None
+        self._task_cancel = threading.Event()
+        self._task_lock = threading.Lock()
         self._file_stop = False
         self._file_thread = None
         threading.Thread(target=self._translate_loop, daemon=True).start()
@@ -230,7 +236,7 @@ class Engine(QObject):
 
     @property
     def busy(self) -> bool:
-        return self._running or self._file_session is not None
+        return self._running or self._file_session is not None or self._task is not None
 
     def transcribe_file(self, session: Session, source: str | None = None):
         """Anexa um arquivo de áudio/vídeo (se `source`) e transcreve todo o áudio, do ponto onde
@@ -694,27 +700,75 @@ class Engine(QObject):
                         log.exception("tradução provisória")
                 last_partial = slot[1]
 
-    def translate_segments(self, session: Session, lang: str, segs: list[dict]):
-        """Traduz sob demanda segmentos antigos (ao reler uma sessão em outro idioma)."""
+    def translate_segments(self, session: Session, jobs: list[tuple[str, list[dict]]]) -> bool:
+        """Traduz sob demanda segmentos sem tradução: jobs = [(idioma, segmentos)]. É uma tarefa pesada
+        (com o LLM, minutos): só começa se o app estiver livre, e pode ser cancelada (cancel_task)."""
+        if not self._begin_task("translate", session.id):
+            return False
+        total = sum(len(segs) for _, segs in jobs)
+
         def run():
-            for seg in segs:
-                if not self.translator.needs_translation(seg, lang):
-                    continue
-                try:
-                    by = self.translator.engine_id(lang)
-                    ctx = _context_before(session, seg, lang, by)
-                    t = self.translator.translate(seg["text"], lang, context=ctx)
-                    session.update_segment(seg["id"], {"translations": {lang: t}, "tr_by": {lang: by}})
-                    self.segment_updated.emit(session.id, seg)
-                except Exception:
-                    traceback.print_exc()
-                    return
+            done = 0
+            try:
+                for lang, segs in jobs:
+                    for seg in segs:
+                        if self._task_cancel.is_set():
+                            return
+                        done += 1
+                        self.task_progress.emit(session.id, lang, done, total)
+                        if not self.translator.needs_translation(seg, lang):
+                            continue
+                        by = self.translator.engine_id(lang)
+                        ctx = _context_before(session, seg, lang, by)
+                        tr = self.translator.translate(seg["text"], lang, context=ctx)
+                        session.update_segment(seg["id"], {"translations": {lang: tr}, "tr_by": {lang: by}})
+                        self.segment_updated.emit(session.id, seg)
+            except Exception:
+                log.exception("tradução da sessão")
+            finally:
+                self._end_task()
         threading.Thread(target=run, daemon=True).start()
+        return True
+
+    # ------------------------------------------------------------------ tarefas pesadas (uma por vez)
+    # Ouvir, transcrever arquivo, reprocessar e traduzir uma sessão disputam o processador/GPU: só uma
+    # roda por vez (a interface trava as outras ações enquanto isso).
+    def _begin_task(self, kind: str, sid: str) -> bool:
+        with self._task_lock:
+            if self.busy:
+                return False
+            self._task, self._task_sid = kind, sid
+            self._task_cancel.clear()
+        self.task_changed.emit()
+        return True
+
+    def _end_task(self):
+        with self._task_lock:
+            self._task, self._task_sid = None, None
+        self.task_changed.emit()
+
+    @property
+    def task(self) -> tuple[str, str] | None:
+        """Tarefa pesada em andamento: (tipo, id da sessão); tipo = listen, file, reprocess ou translate."""
+        if self._running and self._session is not None:
+            return "listen", self._session.id
+        if self._file_session is not None:
+            return "file", self._file_session.id
+        if self._task:
+            return self._task, self._task_sid
+        return None
+
+    def cancel_task(self):
+        """Cancela a tradução em andamento (a frase sendo traduzida termina antes)."""
+        self._task_cancel.set()
 
     # ------------------------------------------------------------------ reprocessar
     def reprocess_session(self, session: Session):
         """Refaz a análise (palavras, kana, romaji) dos segmentos de uma sessão a partir do texto original
         do Whisper e apaga as traduções para que sejam refeitas com o tradutor atual. Usa os tempos já salvos."""
+        if not self._begin_task("reprocess", session.id):
+            return False
+
         def run():
             try:
                 words = 0
@@ -737,5 +791,7 @@ class Engine(QObject):
             except Exception:
                 log.exception("reprocessar")
                 self.error.emit(t("Falha ao reprocessar a sessão (veja o log)."))
-            self.reprocessed.emit(session.id)
+            self._end_task()
+            self.reprocessed.emit(session.id)       # depois de liberar: em seguida vem a tradução
         threading.Thread(target=run, daemon=True).start()
+        return True

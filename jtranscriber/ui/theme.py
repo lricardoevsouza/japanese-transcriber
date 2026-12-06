@@ -163,6 +163,7 @@ QPushButton#tab:checked {{ color: {tk.text}; border-bottom-color: {tk.accent}; }
 QPushButton#dropdown {{ background: {tk.card}; border: 1px solid {tk.border}; border-radius: 8px;
                         padding: 5px 9px; min-height: 18px; }}
 QPushButton#dropdown:hover {{ background: {tk.card}; border-color: {tk.faint}; }}
+QFrame#taskCard {{ background: {tk.card}; border: 1px solid {tk.border}; border-radius: 10px; }}
 QFrame#filterPopup {{ background: {tk.card}; border: 1px solid {tk.border}; border-radius: 10px; }}
 QPushButton#deleteAll {{ background: transparent; color: {tk.red}; border: 1px solid {tk.border}; border-radius: 10px;
                          padding: 9px 12px; font-weight: 600; }}

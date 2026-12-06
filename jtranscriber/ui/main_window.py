@@ -286,6 +286,27 @@ class DeleteGroupDialog(QDialog):
         self.setMinimumWidth(400)
 
 
+
+class ElidedLabel(QLabel):
+    """Rótulo de uma linha que corta o texto com "…" quando falta espaço (o texto inteiro fica na dica)."""
+
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(40)
+
+    def setText(self, text: str):
+        super().setText(text)
+        self.setToolTip(text)
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.setFont(self.font())
+        txt = self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width())
+        p.drawText(self.rect(), Qt.AlignVCenter | Qt.AlignLeft, txt)
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -309,12 +330,18 @@ class MainWindow(QMainWindow):
         self._layout_kind: str | None = "listen"
         self._ov_seg: int | None = None          # frase mostrada na legenda durante a reprodução
         self._vsub_seg: int | None = None        # frase mostrada sobre o vídeo
+        self._tr_cancelled: set[str] = set()     # sessões cuja tradução o usuário cancelou (não recomeça sozinha)
+        self._task_progress_text = ""
+        self._task_lang = ""
+        self._last_task_sid: str | None = None   # sessão da última tarefa (as mensagens do motor são dela)
         self.session: Session | None = None       # sessão exibida
         self.sessions: dict[str, Session] = {}
         self._icons: list[tuple] = []             # (botão, ícone, papel da cor) para trocar de tema
         self._status_timer = QTimer(self)
         self._status_timer.setSingleShot(True)
-        self._status_timer.timeout.connect(lambda: self.lbl_status.setText(""))
+        self._status_timer.timeout.connect(lambda: self._status(""))
+        self._status_msg = ""                     # mensagem passageira (some após alguns segundos)
+        self._task_text = ""                      # texto da tarefa pesada em andamento
         self._vocab_timer = QTimer(self)                # atualiza o vocabulário enquanto chegam frases
         self._vocab_timer.setSingleShot(True)
         self._vocab_timer.setInterval(700)
@@ -343,12 +370,15 @@ class MainWindow(QMainWindow):
         e.stats.connect(self._on_stats)
         # níveis atrasados (fila sendo esvaziada após "Parar") não podem congelar o medidor
         e.level.connect(lambda v: self.meter.setValue(int(v * 100) if self.engine.running else 0))
-        e.status.connect(self._status)
+        # mensagens do motor são passageiras: o que está rodando aparece no indicador de tarefa do rodapé
+        e.status.connect(self._engine_status)
         e.error.connect(self._on_error)
         e.state_changed.connect(self._on_state)
         e.reprocessed.connect(self._after_reprocess)
         e.file_progress.connect(self._on_file_progress)
         e.file_state.connect(self._on_file_state)
+        e.task_changed.connect(self._on_task_changed)
+        e.task_progress.connect(self._on_task_progress)
 
         self.play_timer = QTimer(self)
         self.play_timer.setInterval(40)
@@ -370,6 +400,7 @@ class MainWindow(QMainWindow):
             self.session_list.setCurrentItem(rows[0])
         else:
             self._session_selected(None)
+        self._apply_busy()
         self._status(t("Pronto."))
 
     # ================================================================ construção
@@ -636,6 +667,7 @@ class MainWindow(QMainWindow):
         self.session_list.setObjectName("sessions")
         self.session_list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.session_list.currentItemChanged.connect(self._session_selected)
+        self.session_list.currentItemChanged.connect(lambda *_: QTimer.singleShot(0, self._apply_busy))
         # arrastar e soltar para reordenar as sessões
         self.session_list.setDragDropMode(QListWidget.InternalMove)
         self.session_list.setDefaultDropAction(Qt.MoveAction)
@@ -643,6 +675,38 @@ class MainWindow(QMainWindow):
         self.session_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.session_list.customContextMenuRequested.connect(self._session_menu)
         v.addWidget(self.session_list, 1)
+
+        # tarefa pesada em andamento (ouvir, transcrever, reprocessar, traduzir), vista de qualquer sessão
+        self.task_card = QFrame()
+        self.task_card.setObjectName("taskCard")
+        th = QHBoxLayout(self.task_card)
+        th.setContentsMargins(10, 6, 4, 6)
+        th.setSpacing(6)
+        self.ic_task = QLabel()
+        self._set_icon(self.ic_task, "wave", "text", 15)
+        self.lbl_task = ElidedLabel()
+        self.lbl_task.setObjectName("small")
+        self.btn_goto_task = QPushButton()
+        self.btn_goto_task.setObjectName("ghost")
+        self.btn_goto_task.setToolTip(t("Ir para a sessão desta tarefa"))
+        self._set_icon(self.btn_goto_task, "arrow-right", "muted", 15)
+        self.btn_goto_task.clicked.connect(self._goto_task)
+        self.btn_goto_task.hide()
+        self.btn_cancel_task = QPushButton()
+        self.btn_cancel_task.setObjectName("ghost")
+        self._set_icon(self.btn_cancel_task, "x", "muted", 15)
+        self.btn_cancel_task.setToolTip(t("Cancela a tradução desta sessão (o que já foi traduzido fica salvo)"))
+        self.btn_cancel_task.clicked.connect(self._cancel_task)
+        for b in (self.btn_goto_task, self.btn_cancel_task):
+            b.setFixedSize(24, 24)
+            b.setStyleSheet("padding: 0;")
+            b.setCursor(Qt.PointingHandCursor)
+        th.addWidget(self.ic_task)
+        th.addWidget(self.lbl_task, 1)
+        th.addWidget(self.btn_goto_task)
+        th.addWidget(self.btn_cancel_task)
+        self.task_card.hide()
+        v.addWidget(self.task_card)
 
         b_clear = QPushButton(t("Excluir todas as sessões"))
         b_clear.setObjectName("deleteAll")
@@ -879,12 +943,13 @@ class MainWindow(QMainWindow):
         self.lbl_words = stat("type", t("Palavras em japonês"))
         self.lbl_dur = stat("clock", t("Tempo de áudio escutado"))
         self.lbl_sents = stat("list", t("Frases"))
-        fh.addStretch(1)
+        # uma linha de status: mensagem passageira, senão a tarefa pesada em andamento (em qualquer
+        # sessão), senão "Pronto."
         self.ic_status = QLabel()
-        self._set_icon(self.ic_status, "activity", "faint", 14)
-        self.lbl_status = label("", "small")
+        self.lbl_status = ElidedLabel()
+        self.lbl_status.setObjectName("small")
         fh.addWidget(self.ic_status)
-        fh.addWidget(self.lbl_status)
+        fh.addWidget(self.lbl_status, 1)
         tl.addWidget(foot)
         v.addWidget(self.tx_column, 1)
 
@@ -1173,11 +1238,44 @@ class MainWindow(QMainWindow):
 
     # ================================================================ status e tema
     def _status(self, msg: str, ms: int = 0):
-        self.lbl_status.setText(msg)
+        self._status_msg = msg
         if ms:
             self._status_timer.start(ms)
         else:
             self._status_timer.stop()
+        self._refresh_status()
+
+    def _engine_status(self, msg: str):
+        """Mensagens do motor dizem respeito à sessão da tarefa: só aparecem quando ela está aberta."""
+        task = self.engine.task
+        sid = task[1] if task else self._last_task_sid
+        if self.session is not None and self.session.id == sid:
+            self._status(msg, 8000)
+
+    def _session_state_text(self) -> str:
+        """Estado da sessão aberta, para o rodapé (o rodapé mostra informações desta sessão)."""
+        s = self.session
+        if s is None:
+            return t("Pronto.")
+        task = self.engine.task
+        if task is not None and task[1] == s.id:
+            return self._task_text
+        if s.is_file:
+            if not s.attached:
+                return t("Nenhum arquivo anexado.")
+            if s.transcription_done:
+                return t("Transcrição concluída.")
+            return t("Transcrição pausada em {pos}.", pos=fmt_time(s.transcribed_to))
+        return t("Pronto.")
+
+    def _refresh_status(self):
+        busy = self.engine.task is not None
+        self.lbl_status.setText(self._status_msg or self._session_state_text())
+        self.task_card.setVisible(busy)
+        self.lbl_task.setText(self._task_text)
+        if busy and self.engine.task[0] == "translate" and self._task_lang:
+            self.lbl_task.setToolTip(f"{self._task_text} — {self._task_lang}")
+        self._set_icon(self.ic_status, "activity", "faint", 14)
 
     def _apply_theme(self):
         theme.apply(QApplication.instance(), self.settings.ui_theme)
@@ -1273,6 +1371,8 @@ class MainWindow(QMainWindow):
     # ================================================================ opções de exibição
     def _options_changed(self):
         s = self.settings
+        if self.session is not None:
+            self._tr_cancelled.discard(self.session.id)
         o = self.ov_opts.values()
         s.show_japanese, s.show_kana, s.show_romaji = o["ja"], o["kana"], o["romaji"]
         s.show_translation, s.translation_lang = o["tr"], o["lang"]
@@ -1304,12 +1404,17 @@ class MainWindow(QMainWindow):
         subtitle = self._overlay_follows_playback() or self._video_subtitles_on()
         if subtitle and s.show_translation and s.translation_lang not in langs:
             langs.append(s.translation_lang)      # a legenda (flutuante ou no vídeo) acompanha a reprodução
+        if self.session.id in self._tr_cancelled or self.engine.busy:
+            return      # cancelada pelo usuário, ou outra tarefa rodando (recomeça quando o app ficar livre)
+        jobs = []
         for lang in langs:
             if not self.translator.is_available(lang):
                 continue
             missing = [g for g in self.session.segments if self.translator.needs_translation(g, lang)]
             if missing:
-                self.engine.translate_segments(self.session, lang, missing)
+                jobs.append((lang, missing))
+        if jobs:
+            self.engine.translate_segments(self.session, jobs)
 
     # ================================================================ sessões
     # ---- lista de sessões e grupos (pastas)
@@ -1563,6 +1668,9 @@ class MainWindow(QMainWindow):
     def _session_selected(self, cur: QListWidgetItem | None, _prev=None):
         if cur is not None and str(cur.data(Qt.UserRole)).startswith("group:"):
             return          # cabeçalho de grupo: não é uma sessão
+        if cur is not None:
+            self._tr_cancelled.discard(str(cur.data(Qt.UserRole)))   # reabrir a sessão volta a traduzir
+        self._status("")       # a mensagem anterior era de outra sessão
         self._stop_player()
         self._ov_seg = None
         if not self.engine.running:
@@ -1649,8 +1757,7 @@ class MainWindow(QMainWindow):
         if s is None or not s.is_file or s.attached or self.engine.file_session is s:
             return
         if self.engine.busy:
-            QMessageBox.information(self, APP_NAME, t("Aguarde: o app já está ouvindo ou transcrevendo "
-                                                      "outro arquivo."))
+            QMessageBox.information(self, APP_NAME, self._busy_message())
             return
         if path is None:
             if s.kind == "video":
@@ -1679,6 +1786,7 @@ class MainWindow(QMainWindow):
     def _on_file_progress(self, sid: str, frac: float, msg: str):
         self._file_frac[sid] = frac
         self._file_msg[sid] = msg
+        self._update_task_text()
         s = self.sessions.get(sid)
         if s is not None and self.session is s:
             if s.kind == "video" and s.video_path and s.video_path.exists() and self.player.path != s.video_path:
@@ -1688,6 +1796,7 @@ class MainWindow(QMainWindow):
         self._refresh_item(sid)
 
     def _on_file_state(self, sid: str, running: bool):
+        self._apply_busy()
         s = self.sessions.get(sid)
         if s is not None and self.session is s:
             if not running:
@@ -1756,22 +1865,18 @@ class MainWindow(QMainWindow):
         s = self.session
         if not s or not s.segments:
             return
-        if (self.engine.running and self.engine.session is s) or self.engine.file_session is s:
-            QMessageBox.information(self, APP_NAME, t("Pare de ouvir antes de reprocessar esta sessão."))
+        if self.engine.busy:
+            QMessageBox.information(self, APP_NAME, self._busy_message())
             return
         if not self.dictionary.installed():
             r = QMessageBox.question(self, APP_NAME, t("Para escrever com kanji palavras transcritas em kana, "
                                                        "o dicionário é necessário. Continuar mesmo assim?"))
             if r != QMessageBox.Yes:
                 return
-        self.btn_reprocess.setEnabled(False)
-        self.btn_reprocess_video.setEnabled(False)
-        self._status(t("Reprocessando a sessão…"))
+        self._tr_cancelled.discard(s.id)
         self.engine.reprocess_session(s)
 
     def _after_reprocess(self, sid: str):
-        self.btn_reprocess.setEnabled(True)
-        self.btn_reprocess_video.setEnabled(True)
         s = self.sessions.get(sid)
         if s is not None and self.session is s:
             self.view.set_segments(s.segments)
@@ -1881,9 +1986,8 @@ class MainWindow(QMainWindow):
         if self.engine.running:
             self.engine.stop()
             return
-        if self.engine.file_session is not None:
-            QMessageBox.information(self, t("Ouvir"), t("Aguarde a transcrição do arquivo terminar (ou pause-a) "
-                                                        "antes de ouvir."))
+        if self.engine.busy:
+            QMessageBox.information(self, t("Ouvir"), self._busy_message())
             return
         target = self.session
         if target is not None and target.segments:
@@ -1929,6 +2033,9 @@ class MainWindow(QMainWindow):
         self.engine.start(target)
 
     def _on_state(self, running: bool):
+        self._apply_busy()
+        if not running:
+            QTimer.singleShot(0, self._ensure_translations)     # traduções que ficaram esperando
         self.btn_listen.setText(t("Parar") if running else t("Ouvir"))
         self.btn_listen.setProperty("recording", running)
         self.btn_listen.style().unpolish(self.btn_listen)
@@ -2102,6 +2209,99 @@ class MainWindow(QMainWindow):
             self._ensure_translations()
         elif not on:
             self.overlay.hide()
+
+    # ---- uma tarefa pesada por vez (ouvir, transcrever arquivo, reprocessar, traduzir)
+    def _task_label(self) -> str:
+        task = self.engine.task
+        if task is None:
+            return ""
+        kind, sid = task
+        s = self.sessions.get(sid)
+        name = s.name if s is not None else ""
+        return {"listen": t("ouvindo “{name}”", name=name),
+                "file": t("transcrevendo “{name}”", name=name),
+                "reprocess": t("reprocessando “{name}”", name=name),
+                "translate": t("traduzindo “{name}”", name=name)}.get(kind, "")
+
+    def _busy_message(self) -> str:
+        return t("Aguarde: o app está {task}. Só uma tarefa roda por vez (pare, pause ou cancele a atual "
+                 "para começar outra).", task=self._task_label())
+
+    def _apply_busy(self):
+        """Trava as ações que começariam outra tarefa pesada enquanto uma está rodando."""
+        task = self.engine.task
+        busy = task is not None
+        if busy:
+            self._last_task_sid = task[1]
+        tip = self._busy_message() if busy else ""
+        self.btn_listen.setEnabled(not busy or task[0] == "listen")
+        self.btn_listen.setToolTip(tip if busy and task[0] != "listen"
+                                   else t("Começar/parar de ouvir o áudio do computador (Ctrl+L)"))
+        for b in (self.btn_attach_audio, self.video_panel.btn_attach, self.btn_reprocess, self.btn_reprocess_video):
+            b.setEnabled(not busy)
+        for w in (self.ov_opts, self.sess_opts):
+            w.set_locked(busy, tip)
+        self._update_file_ui()
+        self.btn_cancel_task.setVisible(busy and task[0] == "translate")
+        self.btn_goto_task.setVisible(busy and (self.session is None or self.session.id != task[1]))
+        if not busy:
+            self._task_progress_text = ""
+            self._task_text = ""
+        self._update_task_text()
+        self._refresh_status()
+
+    def _update_task_text(self):
+        """Texto curto da tarefa: o essencial primeiro e o nome da sessão por último (é o que se corta
+        quando falta espaço); na própria sessão da tarefa, o nome é omitido."""
+        task = self.engine.task
+        if task is None:
+            return
+        kind, sid = task
+        if kind == "translate":
+            text = self._task_progress_text or t("Traduzindo…")
+        elif kind == "file":
+            frac = self._file_frac.get(sid, -1)
+            text = t("Transcrevendo {pct}", pct=f"{frac:.0%}") if frac >= 0 else t("Transcrevendo…")
+        elif kind == "listen":
+            text = t("Ouvindo…")
+        else:
+            text = t("Reprocessando…")
+        s = self.sessions.get(sid)
+        if s is not None and (self.session is None or self.session.id != sid):
+            text += f" · {s.name}"
+        self._task_text = text
+        self._refresh_status()
+
+    def _goto_task(self):
+        task = self.engine.task
+        if task is None:
+            return
+        for it in self._session_items():
+            if it.data(Qt.UserRole) == task[1]:
+                if it.isHidden():           # dentro de um grupo recolhido: mostra a sessão mesmo assim
+                    it.setHidden(False)
+                self.session_list.setCurrentItem(it)
+                self.session_list.scrollToItem(it)
+                return
+
+    def _on_task_changed(self):
+        self._apply_busy()
+        if not self.engine.busy:
+            QTimer.singleShot(0, self._ensure_translations)     # traduções que ficaram esperando
+
+    def _on_task_progress(self, sid: str, lang: str, done: int, total: int):
+        s = self.sessions.get(sid)
+        self._task_progress_text = t("Traduzindo {done}/{total}", done=done, total=total)
+        self._task_lang = lang_name(lang)
+        self._update_task_text()
+
+    def _cancel_task(self):
+        task = self.engine.task
+        if task and task[0] == "translate":
+            self._tr_cancelled.add(task[1])
+            self.engine.cancel_task()
+            self._task_progress_text = t("Cancelando…")
+            self._update_task_text()
 
     def _overlay_follows_playback(self) -> bool:
         """Ao reproduzir uma sessão já transcrita, a legenda flutuante acompanha o áudio/vídeo que está

@@ -81,6 +81,7 @@ class DisplayOptions(QWidget):
             lay.addWidget(self.lang)
             lay.start_group(self.lang)      # idioma e botões nunca dividem a linha com os símbolos
         self._lang = lang
+        self._locked = False
         self.lang.setEnabled(tr)
 
     def refresh_icons(self):
@@ -136,8 +137,14 @@ class DisplayOptions(QWidget):
         self._fit_popup()
 
     # ------------------------------------------------------------------ eventos
+    def set_locked(self, locked: bool, tip: str = ""):
+        """Trava a troca de idioma (uma tarefa pesada está rodando: trocar de idioma começaria outra)."""
+        self._locked = locked
+        self.lang.setEnabled(self.cb_tr.isChecked() and not locked)
+        self.lang.setToolTip(tip if locked else "")
+
     def _toggled(self):
-        self.lang.setEnabled(self.cb_tr.isChecked())
+        self.lang.setEnabled(self.cb_tr.isChecked() and not self._locked)
         self.refresh_icons()
         self.changed.emit()
 
