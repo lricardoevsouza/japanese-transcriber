@@ -45,8 +45,7 @@ SENTENCE_END = {"。", "！", "？", "!", "?", "…"}
 END_SILENCE_S = 0.6        # pausa que encerra uma frase
 KEEP_SILENCE_S = 1.0       # silêncio mantido na gravação (o resto é descartado)
 PARTIAL_EVERY_S = 1.0
-FILE_CHUNK_S = 20.0        # arquivos anexados: trechos de fala de até ~20 s, cortados nas pausas
-FILE_GAP_S = 1.5           # pausa que sempre separa trechos de arquivo
+FILE_CHUNK_S = 20.0        # arquivos anexados: trechos de até ~20 s, cortados no meio das pausas
 # Texto de contexto em japonês natural (com kanji e pontuação): o Whisper imita o estilo do prompt,
 # o que reduz frases inteiras em hiragana e números por extenso.
 PROMPT_PREFIX = "以下は、日本語の会話の書き起こしです。"
@@ -274,25 +273,38 @@ class Engine(QObject):
 
     @staticmethod
     def _speech_chunks(audio: np.ndarray, start_s: float) -> list[tuple[int, int]]:
-        """Divide o áudio em trechos de fala (VAD), juntando falas próximas em blocos de até
-        FILE_CHUNK_S e cortando nas pausas — cada bloco vira uma chamada ao Whisper."""
+        """Divide o áudio em trechos de até FILE_CHUNK_S para o Whisper, cortando no meio das pausas
+        que o detector de voz (VAD) encontra. Os trechos cobrem o áudio inteiro, sem buracos: o VAD só
+        escolhe onde cortar, não o que descartar — ele às vezes não reconhece fala (voz de desenho,
+        música ao fundo) e a frase sumia ou começava pela metade ("[3]歳から" → "関西から").
+        Silêncio de verdade o próprio Whisper ignora."""
         from faster_whisper.vad import VadOptions, get_speech_timestamps
         first = int(start_s * SAMPLE_RATE)
-        regions = get_speech_timestamps(Engine._gain(audio[first:]), VadOptions(
-            threshold=0.35, min_silence_duration_ms=300, speech_pad_ms=200))
+        n = len(audio)
+        step = int(FILE_CHUNK_S * SAMPLE_RATE)
+        if n - first <= 0:
+            return []
+        regions = [(r["start"] + first, r["end"] + first) for r in get_speech_timestamps(
+            Engine._gain(audio[first:]), VadOptions(threshold=0.35, min_silence_duration_ms=300, speech_pad_ms=200))]
+        if not regions:
+            return [(a, min(n, a + step)) for a in range(first, n, step)]
+        # cada fala vai do meio da pausa anterior ao meio da pausa seguinte
+        spans = []
+        for i, (a, b) in enumerate(regions):
+            left = first if i == 0 else (regions[i - 1][1] + a) // 2
+            right = n if i == len(regions) - 1 else (b + regions[i + 1][0]) // 2
+            spans.append([left, right])
         chunks: list[list[int]] = []
-        for r in regions:
-            a, b = r["start"] + first, r["end"] + first
-            if chunks and (b - chunks[-1][0] <= FILE_CHUNK_S * SAMPLE_RATE
-                           and a - chunks[-1][1] < FILE_GAP_S * SAMPLE_RATE):
-                chunks[-1][1] = b
+        for left, right in spans:
+            if chunks and right - chunks[-1][0] <= step:
+                chunks[-1][1] = right
             else:
-                chunks.append([a, b])
+                chunks.append([left, right])
         out = []
-        for a, b in chunks:     # fala contínua muito longa: corta em pedaços
-            while b - a > FILE_CHUNK_S * 1.5 * SAMPLE_RATE:
-                out.append((a, a + int(FILE_CHUNK_S * SAMPLE_RATE)))
-                a += int(FILE_CHUNK_S * SAMPLE_RATE)
+        for a, b in chunks:     # fala (ou pausa) muito longa: corta em pedaços
+            while b - a > step * 1.5:
+                out.append((a, a + step))
+                a += step
             out.append((a, b))
         return out
 
@@ -602,8 +614,8 @@ class Engine(QObject):
         out = []
         for g in groups:
             times = [(t["t0"], t["t1"]) for t in g if "t0" in t]
-            if not times:
-                continue
+            if not times or all(t.get("p") in japanese.PUNCT_POS for t in g):
+                continue        # frase vazia ("。" solto)
             out.append({
                 "start": times[0][0],
                 "end": times[-1][1],
