@@ -137,6 +137,8 @@ QLabel#live {{ color: {tk.red}; font-weight: 600; }}
 QLabel#timer {{ color: {tk.text}; font-size: 14px; font-family: "SF Mono", "Menlo", "Consolas", monospace; }}
 QLabel#logo {{ background: #c62828; color: white; border-radius: 9px; font-size: 18px; font-weight: 700; }}
 QLabel#itemTitle {{ font-weight: 600; }}
+QLabel#groupTitle {{ font-weight: 600; }}
+QLabel#groupCount {{ color: {tk.faint}; font-size: 11px; }}
 QLabel#itemSub {{ color: {tk.muted}; font-size: 11px; }}
 
 /* ---------- botões */
@@ -172,6 +174,14 @@ QPushButton#kindButton {{ text-align: left; padding: 8px 12px; border-radius: 10
 QPushButton#kindButton:hover {{ background: {tk.hover}; }}
 QPushButton#kindButton:checked {{ background: {tk.hover}; border: 2px solid {tk.accent}; padding: 7px 11px; }}
 QPushButton#rowButton {{ text-align: left; padding: 8px 10px; border-radius: 9px; }}
+
+/* ---------- menus (clique direito) */
+QMenu {{ background: {tk.card}; border: 1px solid {tk.border}; border-radius: 10px; padding: 5px; }}
+QMenu::item {{ padding: 6px 22px 6px 12px; border-radius: 6px; color: {tk.text}; }}
+QMenu::item:selected {{ background: {tk.hover}; }}
+QMenu::item:disabled {{ color: {tk.faint}; }}
+QMenu::separator {{ height: 1px; background: {tk.border}; margin: 4px 6px; }}
+QMenu::right-arrow {{ width: 8px; height: 8px; }}
 
 /* ---------- chips (opções de exibição) */
 QCheckBox#chip {{ background: {tk.card}; border: 1px solid {tk.border}; border-radius: 13px;

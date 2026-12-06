@@ -75,6 +75,10 @@ Tudo fica em: macOS `~/Library/Application Support/JapaneseTranscriber` · Windo
   na primeira vez que a aba é aberta (em sessões longas leva cerca de 1 minuto; depois fica em cache).
 - O ícone ao lado de cada sessão na lista mostra o tipo (microfone, arquivo de áudio ou vídeo).
 - Arraste as sessões na lista para reordená-las (a ordem fica salva; sessões novas entram no topo).
+- **Grupos (pastas)**: o ícone de pasta ao lado de **+ Nova** cria um grupo. Arraste sessões para debaixo do
+  grupo ou use o clique direito → **Mover para grupo** / **Tirar do grupo**. Clique no grupo para recolher ou
+  expandir; passe o mouse para renomear ou excluir (ao excluir, escolha se as sessões de dentro também são
+  apagadas ou só saem do grupo).
 - Para renomear ou excluir uma sessão, passe o mouse sobre ela na lista. Para apagar todas, use **Excluir todas as sessões** no rodapé da lista.
 - Os ícones de painel ao lado do título escondem a lista de sessões (⌘B / Ctrl+B) e o painel da direita
   (⌘⌥B / Ctrl+Alt+B); a seta de cada cartão da direita o minimiza.

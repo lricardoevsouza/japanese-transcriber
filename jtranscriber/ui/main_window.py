@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import uuid
 from datetime import datetime
 
 from PySide6.QtCore import QByteArray, QEvent, QProcess, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPixmap
+from PySide6.QtGui import (
+    QAction, QColor, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPainter, QPen, QPixmap,
+)
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QFileDialog, QLineEdit, QListWidgetItem, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QStackedWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+    QFileDialog, QLineEdit, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QStackedWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -63,15 +66,78 @@ def label(text: str, name: str = "") -> QLabel:
     return lbl
 
 
-class SessionItem(QWidget):
+class HoverRow(QWidget):
+    """Linha da lista com botões que aparecem ao passar o mouse, por cima do fim da linha
+    (escondidos, não ocupam espaço)."""
+
+    def _make_actions(self, specs: list[tuple]) -> list[QPushButton]:
+        """specs: (ícone, papel da cor, dica, função)."""
+        self.actions = QWidget(self)
+        self.actions.setObjectName("itemActions")
+        self.actions.setAttribute(Qt.WA_StyledBackground, True)
+        al = QHBoxLayout(self.actions)
+        al.setContentsMargins(22, 0, 6, 0)
+        al.setSpacing(2)
+        self._action_icons = []
+        out = []
+        for name, role, tip, fn in specs:
+            b = QPushButton()
+            b.setObjectName("ghost")
+            b.setToolTip(tip)
+            b.setFixedSize(26, 26)
+            b.setIconSize(QSize(15, 15))
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(fn)
+            al.addWidget(b)
+            self._action_icons.append((b, name, role))
+            out.append(b)
+        self.refresh_icons()
+        self._show_actions(False)
+        return out
+
+    def refresh_icons(self):
+        tk = theme.current()
+        for b, name, role in self._action_icons:
+            b.setIcon(icon(name, getattr(tk, role), 15))
+
+    def _show_actions(self, on: bool):
+        self.actions.setVisible(on)
+        if on:
+            self._place_actions()
+            self.actions.raise_()
+
+    def _place_actions(self):
+        self.actions.adjustSize()
+        w = self.actions.sizeHint().width()
+        self.actions.setGeometry(self.width() - w - 2, 0, w, self.height())
+
+    def _elide(self):
+        pass
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._elide()
+        if self.actions.isVisible():
+            self._place_actions()
+
+    def enterEvent(self, e):
+        self._show_actions(True)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._show_actions(False)
+        super().leaveEvent(e)
+
+
+class SessionItem(HoverRow):
     """Linha da lista de sessões: ícone do tipo (ponto vermelho quando gravando), nome e detalhes.
-    Ao passar o mouse, os botões de renomear e excluir aparecem por cima do fim da linha; escondidos,
-    não ocupam espaço (o nome usa a largura toda)."""
+    Sessões dentro de um grupo ganham uma linha fina à esquerda."""
 
     def __init__(self, sid: str, on_rename, on_delete):
         super().__init__()
         self.sid = sid
         self._name = ""
+        self.grouped = False
         lay = QHBoxLayout(self)
         lay.setContentsMargins(10, 8, 10, 8)
         lay.setSpacing(10)
@@ -87,61 +153,26 @@ class SessionItem(QWidget):
         col.addWidget(self.sub)
         lay.addWidget(self.dot, 0, Qt.AlignTop)
         lay.addLayout(col, 1)
-        # botões flutuantes (fora do layout), com fundo que cobre o texto embaixo deles
-        self.actions = QWidget(self)
-        self.actions.setObjectName("itemActions")
-        self.actions.setAttribute(Qt.WA_StyledBackground, True)
-        al = QHBoxLayout(self.actions)
-        al.setContentsMargins(22, 0, 6, 0)
-        al.setSpacing(2)
-        self.btn_rename = QPushButton()
-        self.btn_rename.setToolTip(t("Renomear sessão"))
-        self.btn_rename.clicked.connect(lambda: on_rename(self.sid))
-        self.btn_delete = QPushButton()
-        self.btn_delete.setToolTip(t("Excluir sessão"))
-        self.btn_delete.clicked.connect(lambda: on_delete(self.sid))
-        for b in (self.btn_rename, self.btn_delete):
-            b.setObjectName("ghost")
-            b.setFixedSize(26, 26)
-            b.setIconSize(QSize(15, 15))
-            b.setCursor(Qt.PointingHandCursor)
-            al.addWidget(b)
-        self.refresh_icons()
-        self._show_actions(False)
+        self.btn_rename, self.btn_delete = self._make_actions([
+            ("pencil", "muted", t("Renomear sessão"), lambda: on_rename(self.sid)),
+            ("trash", "red", t("Excluir sessão"), lambda: on_delete(self.sid)),
+        ])
 
-    def refresh_icons(self):
-        tk = theme.current()
-        self.btn_rename.setIcon(icon("pencil", tk.muted, 15))
-        self.btn_delete.setIcon(icon("trash", tk.red, 15))
+    def set_grouped(self, on: bool):
+        self.grouped = on
+        self.update()
 
-    def _show_actions(self, on: bool):
-        self.actions.setVisible(on)
-        if on:
-            self._place_actions()
-            self.actions.raise_()
-
-    def _place_actions(self):
-        self.actions.adjustSize()
-        w = self.actions.sizeHint().width()
-        self.actions.setGeometry(self.width() - w - 2, 0, w, self.height())
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.grouped:        # guia vertical: a sessão está dentro do grupo acima
+            p = QPainter(self)
+            p.setPen(QPen(QColor(theme.current().border), 2))
+            p.drawLine(3, 4, 3, self.height() - 4)
+            p.end()
 
     def _elide(self):
         w = max(10, self.title.width())
         self.title.setText(self.title.fontMetrics().elidedText(self._name, Qt.ElideRight, w))
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self._elide()
-        if self.actions.isVisible():
-            self._place_actions()
-
-    def enterEvent(self, e):
-        self._show_actions(True)
-        super().enterEvent(e)
-
-    def leaveEvent(self, e):
-        self._show_actions(False)
-        super().leaveEvent(e)
 
     def set(self, s: Session, live: bool, extra: str = ""):
         tk = theme.current()
@@ -162,6 +193,97 @@ class SessionItem(QWidget):
         else:   # ícone do tipo de sessão: microfone, arquivo de áudio ou vídeo
             self.dot.setStyleSheet("")
             self.dot.setPixmap(icon(KIND_ICON.get(s.kind, "mic"), tk.faint, 13).pixmap(13, 13))
+
+
+class GroupItem(HoverRow):
+    """Cabeçalho de um grupo (pasta) na lista de sessões: seta, pasta, nome e quantidade.
+    Clique recolhe/expande; ao passar o mouse aparecem renomear e excluir."""
+
+    def __init__(self, gid: str, on_toggle, on_rename, on_delete):
+        super().__init__()
+        self.gid = gid
+        self._name = ""
+        self._on_toggle = on_toggle
+        self.setCursor(Qt.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 7, 10, 7)
+        lay.setSpacing(6)
+        self.arrow = QLabel()
+        self.arrow.setFixedWidth(16)
+        self.folder = QLabel()
+        self.folder.setFixedWidth(16)
+        self.title = label("", "groupTitle")
+        self.title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.count = label("", "groupCount")
+        lay.addWidget(self.arrow)
+        lay.addWidget(self.folder)
+        lay.addWidget(self.title, 1)
+        lay.addWidget(self.count)
+        self._collapsed = False
+        self._make_actions([
+            ("pencil", "muted", t("Renomear grupo"), lambda: on_rename(self.gid)),
+            ("trash", "red", t("Excluir grupo"), lambda: on_delete(self.gid)),
+        ])
+
+    def set(self, name: str, n: int, collapsed: bool):
+        self._name = name
+        self._collapsed = collapsed
+        self.count.setText(str(n))
+        self.setToolTip(t("{name} — {n} sessões · clique para recolher ou expandir", name=name, n=n))
+        self._elide()
+        self.refresh_icons()
+
+    def refresh_icons(self):
+        super().refresh_icons()
+        tk = theme.current()
+        self.arrow.setPixmap(icon("chevron-right" if self._collapsed else "chevron-down", tk.muted, 14).pixmap(14, 14))
+        self.folder.setPixmap(icon("folder", tk.muted, 15).pixmap(15, 15))
+
+    def _elide(self):
+        w = max(10, self.title.width())
+        self.title.setText(self.title.fontMetrics().elidedText(self._name, Qt.ElideRight, w))
+
+    def mousePressEvent(self, e):
+        e.accept()          # não seleciona a linha (o grupo não é uma sessão)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self._on_toggle(self.gid)
+        e.accept()
+
+
+class DeleteGroupDialog(QDialog):
+    """Confirma a exclusão de um grupo, com a opção de excluir também as sessões dele."""
+
+    def __init__(self, name: str, n: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(t("Excluir grupo"))
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(12)
+        msg = QLabel(t("Excluir o grupo “{name}”?", name=name))
+        msg.setWordWrap(True)
+        v.addWidget(msg)
+        self.cb = QCheckBox(t("Excluir também as {n} sessões deste grupo (texto e áudio)", n=n))
+        self.cb.setVisible(n > 0)
+        v.addWidget(self.cb)
+        note = label(t("Sem marcar, as sessões saem do grupo e continuam na lista."), "small")
+        note.setWordWrap(True)
+        note.setVisible(n > 0)
+        v.addWidget(note)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton(t("Cancelar"))
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton(t("Excluir"))
+        ok.setObjectName("primary")
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        v.addLayout(row)
+        self.setMinimumWidth(400)
 
 
 class MainWindow(QMainWindow):
@@ -242,8 +364,9 @@ class MainWindow(QMainWindow):
         self._fit_to_screen()
         self._apply_options()
         self._reload_sessions()
-        if self.session_list.count():
-            self.session_list.setCurrentRow(0)
+        rows = [it for it in self._session_items() if not it.isHidden()] or self._session_items()
+        if rows:
+            self.session_list.setCurrentItem(rows[0])
         else:
             self._session_selected(None)
         self._status(t("Pronto."))
@@ -475,6 +598,12 @@ class MainWindow(QMainWindow):
         sec = QHBoxLayout()
         sec.addWidget(label(t("SESSÕES"), "section"))
         sec.addStretch(1)
+        b_group = QPushButton()
+        b_group.setObjectName("ghost")
+        b_group.setToolTip(t("Novo grupo (pasta para organizar as sessões)"))
+        self._set_icon(b_group, "folder-plus", "muted", 17)
+        b_group.clicked.connect(lambda: self._new_group())
+        sec.addWidget(b_group)
         b_new = QPushButton(t("Nova"))
         b_new.setToolTip(t("Criar uma nova sessão"))
         self._set_icon(b_new, "plus", size=14)
@@ -490,6 +619,8 @@ class MainWindow(QMainWindow):
         self.session_list.setDragDropMode(QListWidget.InternalMove)
         self.session_list.setDefaultDropAction(Qt.MoveAction)
         self.session_list.model().rowsMoved.connect(lambda *_: QTimer.singleShot(0, self._sessions_reordered))
+        self.session_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.session_list.customContextMenuRequested.connect(self._session_menu)
         v.addWidget(self.session_list, 1)
 
         b_clear = QPushButton(t("Excluir todas as sessões"))
@@ -1021,7 +1152,7 @@ class MainWindow(QMainWindow):
             self._refresh_item(sid)
         for i in range(self.session_list.count()):
             w = self.session_list.itemWidget(self.session_list.item(i))
-            if isinstance(w, SessionItem):
+            if isinstance(w, HoverRow):
                 w.refresh_icons()
                 w._show_actions(False)
 
@@ -1123,23 +1254,82 @@ class MainWindow(QMainWindow):
                 self.engine.translate_segments(self.session, lang, missing)
 
     # ================================================================ sessões
+    # ---- lista de sessões e grupos (pastas)
+    # A ordem salva (settings.session_order) mistura ids de sessão e marcadores "group:<id>"; cada sessão
+    # pertence ao grupo cujo marcador vem antes dela. Sessões que ainda não estão na ordem (novas) entram
+    # no topo, fora de qualquer grupo.
+    def _layout(self):
+        """(sessões fora de grupo, [(grupo, [ids])], {id: Session})."""
+        all_s = {s.id: s for s in Session.list_all()}          # mais recentes primeiro
+        groups = {g["id"]: g for g in self.settings.session_groups}
+        seen: set = set()
+        ungrouped: list[str] = []
+        glist: list[tuple[dict, list[str]]] = []
+        cur = None
+        for key in self.settings.session_order:
+            if key.startswith("group:"):
+                gid = key[6:]
+                if gid in groups and all(g["id"] != gid for g, _ in glist):
+                    cur = (groups[gid], [])
+                    glist.append(cur)
+                continue
+            if key in all_s and key not in seen:
+                seen.add(key)
+                (cur[1] if cur else ungrouped).append(key)
+        ungrouped = [sid for sid in all_s if sid not in seen] + ungrouped
+        for g in self.settings.session_groups:
+            if all(x["id"] != g["id"] for x, _ in glist):
+                glist.append((g, []))
+        return ungrouped, glist, all_s
+
+    def _save_layout(self, ungrouped: list[str], glist: list[tuple[dict, list[str]]]):
+        order = list(ungrouped)
+        for g, sids in glist:
+            order.append("group:" + g["id"])
+            order += sids
+        self.settings.session_order = order
+        self.settings.session_groups = [g for g, _ in glist]
+        self.settings.save()
+
     def _reload_sessions(self, select_id: str | None = None, quiet: bool = False):
         """quiet=True: seleciona `select_id` sem reabrir a sessão (não interrompe a reprodução)."""
+        ungrouped, glist, all_s = self._layout()
         self.session_list.blockSignals(True)
         self.session_list.clear()
-        for s in self._ordered_sessions():
-            s = self.sessions.setdefault(s.id, s)
+
+        def add_session(sid: str, grouped: bool, hidden: bool):
+            s = self.sessions.setdefault(sid, all_s[sid])
             it = QListWidgetItem()
             it.setData(Qt.UserRole, s.id)
             w = SessionItem(s.id, self._rename_session, self._delete_session)
+            w.set_grouped(grouped)
             self.session_list.addItem(it)
             self.session_list.setItemWidget(it, w)
             self._update_item(it, s)
+            it.setHidden(hidden)
+
+        for sid in ungrouped:
+            add_session(sid, False, False)
+        for g, sids in glist:
+            it = QListWidgetItem()
+            it.setData(Qt.UserRole, "group:" + g["id"])
+            it.setFlags(Qt.ItemIsEnabled)      # não é selecionável nem arrastável; soltar logo abaixo = entrar no grupo
+            w = GroupItem(g["id"], self._toggle_group, self._rename_group, self._delete_group)
+            w.set(g["name"], len(sids), bool(g.get("collapsed")))
+            self.session_list.addItem(it)
+            self.session_list.setItemWidget(it, w)
+            it.setSizeHint(QSize(0, w.sizeHint().height()))
+            for sid in sids:
+                add_session(sid, True, bool(g.get("collapsed")))
         if quiet:
             self._select_row(select_id)
         self.session_list.blockSignals(False)
         if select_id and not quiet:
             self._select_row(select_id)
+
+    def _session_items(self) -> list[QListWidgetItem]:
+        return [it for it in (self.session_list.item(i) for i in range(self.session_list.count()))
+                if not str(it.data(Qt.UserRole)).startswith("group:")]
 
     def _select_row(self, sid: str | None):
         for i in range(self.session_list.count()):
@@ -1147,20 +1337,148 @@ class MainWindow(QMainWindow):
                 self.session_list.setCurrentRow(i)
                 break
 
-    def _ordered_sessions(self) -> list[Session]:
-        """Sessões na ordem escolhida pelo usuário; as que não estão na ordem salva (novas) vêm no topo."""
-        all_s = Session.list_all()          # mais recentes primeiro
-        pos = {sid: i for i, sid in enumerate(self.settings.session_order)}
-        new = [s for s in all_s if s.id not in pos]
-        known = sorted((s for s in all_s if s.id in pos), key=lambda s: pos[s.id])
-        return new + known
-
     def _sessions_reordered(self):
-        ids = [self.session_list.item(i).data(Qt.UserRole) for i in range(self.session_list.count())]
-        self.settings.session_order = ids
+        """Depois de arrastar: a ordem da lista (com os cabeçalhos dos grupos) é a nova ordem."""
+        self.settings.session_order = [self.session_list.item(i).data(Qt.UserRole)
+                                       for i in range(self.session_list.count())]
         self.settings.save()
         # o Qt descarta o conteúdo das linhas movidas: recria a lista mantendo a sessão aberta
         self._reload_sessions(select_id=self.session.id if self.session else None, quiet=True)
+
+    def _reload_keep(self):
+        self._reload_sessions(select_id=self.session.id if self.session else None, quiet=True)
+
+    def _new_group(self, move_sid: str | None = None):
+        name, ok = self._ask_name(t("Novo grupo"), t("Nome do grupo:"), t("Novo grupo"))
+        if not ok or not name.strip():
+            return
+        ungrouped, glist, _ = self._layout()
+        g = {"id": uuid.uuid4().hex[:8], "name": name.strip(), "collapsed": False}
+        sids = []
+        if move_sid:
+            ungrouped = [x for x in ungrouped if x != move_sid]
+            glist = [(gg, [x for x in ss if x != move_sid]) for gg, ss in glist]
+            sids.append(move_sid)
+        glist.insert(0, (g, sids))          # o grupo novo aparece logo abaixo das sessões soltas
+        self._save_layout(ungrouped, glist)
+        self._reload_keep()
+
+    def _rename_group(self, gid: str):
+        ungrouped, glist, _ = self._layout()
+        g = next((g for g, _ in glist if g["id"] == gid), None)
+        if g is None:
+            return
+        name, ok = self._ask_name(t("Renomear grupo"), t("Novo nome:"), g["name"])
+        if ok and name.strip():
+            g["name"] = name.strip()
+            self._save_layout(ungrouped, glist)
+            self._reload_keep()
+
+    def _toggle_group(self, gid: str):
+        """Recolhe/expande o grupo sem recriar a lista."""
+        ungrouped, glist, _ = self._layout()
+        g = next((g for g, _ in glist if g["id"] == gid), None)
+        if g is None:
+            return
+        g["collapsed"] = not g.get("collapsed")
+        self._save_layout(ungrouped, glist)
+        inside = False
+        for i in range(self.session_list.count()):
+            it = self.session_list.item(i)
+            key = str(it.data(Qt.UserRole))
+            if key.startswith("group:"):
+                inside = key == "group:" + gid
+                if inside:
+                    w = self.session_list.itemWidget(it)
+                    w.set(g["name"], int(w.count.text() or 0), g["collapsed"])
+            elif inside:
+                it.setHidden(g["collapsed"])
+
+    def _move_to_group(self, sid: str, gid: str | None):
+        """Move a sessão para o fim do grupo `gid` (ou para fora dos grupos, se None)."""
+        ungrouped, glist, _ = self._layout()
+        ungrouped = [x for x in ungrouped if x != sid]
+        glist = [(g, [x for x in ss if x != sid]) for g, ss in glist]
+        if gid is None:
+            ungrouped.append(sid)
+        else:
+            for g, ss in glist:
+                if g["id"] == gid:
+                    ss.append(sid)
+        self._save_layout(ungrouped, glist)
+        self._reload_keep()
+
+    def _delete_group(self, gid: str):
+        ungrouped, glist, _ = self._layout()
+        entry = next(((g, ss) for g, ss in glist if g["id"] == gid), None)
+        if entry is None:
+            return
+        g, sids = entry
+        dlg = DeleteGroupDialog(g["name"], len(sids), self)
+        if not dlg.exec():
+            return
+        delete_sessions = dlg.cb.isChecked() and sids
+        if delete_sessions:
+            busy = [self.sessions.get(x) for x in sids]
+            if any(s is not None and ((self.engine.running and self.engine.session is s)
+                                      or self.engine.file_session is s) for s in busy):
+                QMessageBox.information(self, t("Excluir"), t("Pare de ouvir (ou pause a transcrição) antes de "
+                                                              "excluir as sessões deste grupo."))
+                return
+            shown = self.session is not None and self.session.id in sids
+            if shown:
+                self._stop_player()
+                self._use_player(None)
+            for x in sids:
+                s = self.sessions.pop(x, None)
+                if s is not None:
+                    s.delete()
+            if shown:
+                self.session = None
+        else:
+            ungrouped += sids               # as sessões saem do grupo e continuam na lista
+        glist = [(gg, ss) for gg, ss in glist if gg["id"] != gid]
+        self._save_layout(ungrouped, glist)
+        if self.session is not None:
+            self._reload_keep()
+        else:
+            self._reload_sessions()
+            rows = self._session_items()
+            if rows:
+                self.session_list.setCurrentItem(rows[0])
+            else:
+                self._session_selected(None)
+
+    def _session_menu(self, pos):
+        """Clique direito: mover para um grupo, tirar do grupo, renomear, excluir."""
+        it = self.session_list.itemAt(pos)
+        menu = QMenu(self)
+        key = str(it.data(Qt.UserRole)) if it else ""
+        if key.startswith("group:"):
+            gid = key[6:]
+            menu.addAction(t("Renomear grupo"), lambda: self._rename_group(gid))
+            menu.addAction(t("Excluir grupo"), lambda: self._delete_group(gid))
+            menu.addSeparator()
+            menu.addAction(t("Novo grupo…"), lambda: self._new_group())
+        elif key:
+            sid = key
+            ungrouped, glist, _ = self._layout()
+            current = next((g["id"] for g, ss in glist if sid in ss), None)
+            sub = menu.addMenu(t("Mover para grupo"))
+            for g, _ in glist:
+                a = sub.addAction(g["name"], lambda gid=g["id"]: self._move_to_group(sid, gid))
+                a.setEnabled(g["id"] != current)
+            if glist:
+                sub.addSeparator()
+            sub.addAction(t("Novo grupo…"), lambda: self._new_group(move_sid=sid))
+            if current:
+                menu.addAction(t("Tirar do grupo"), lambda: self._move_to_group(sid, None))
+            menu.addSeparator()
+            menu.addAction(t("Renomear sessão"), lambda: self._rename_session(sid))
+            menu.addAction(t("Excluir sessão"), lambda: self._delete_session(sid))
+        else:
+            menu.addAction(t("Novo grupo…"), lambda: self._new_group())
+        menu.exec(self.session_list.viewport().mapToGlobal(pos))
 
     def _update_item(self, it: QListWidgetItem, s: Session):
         w = self.session_list.itemWidget(it)
@@ -1185,6 +1503,8 @@ class MainWindow(QMainWindow):
             self._update_item(it, self.sessions[sid])
 
     def _session_selected(self, cur: QListWidgetItem | None, _prev=None):
+        if cur is not None and str(cur.data(Qt.UserRole)).startswith("group:"):
+            return          # cabeçalho de grupo: não é uma sessão
         self._stop_player()
         self._ov_seg = None
         if not self.engine.running:
@@ -1470,20 +1790,22 @@ class MainWindow(QMainWindow):
             self.session = None
         self._reload_sessions(select_id=keep)
         if shown:
-            if self.session_list.count():
-                self.session_list.setCurrentRow(min(row, self.session_list.count() - 1))
+            rows = self._session_items()
+            if rows:
+                after = [it for it in rows if self.session_list.row(it) >= row and not it.isHidden()]
+                self.session_list.setCurrentItem(after[0] if after else rows[-1])
             else:
                 self._session_selected(None)
 
     def _delete_all_sessions(self):
-        if not self.session_list.count():
+        if not self._session_items():
             return
         if self.engine.busy:
             QMessageBox.information(self, t("Excluir"), t("Pare de ouvir antes de excluir as sessões."))
             return
         r = QMessageBox.question(self, t("Excluir todas as sessões"),
                                  t("Excluir todas as {n} sessões, com todo o texto e áudio?\n"
-                                   "Esta ação não pode ser desfeita.", n=self.session_list.count()),
+                                   "Esta ação não pode ser desfeita.", n=len(self._session_items())),
                                  QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if r != QMessageBox.Yes:
             return

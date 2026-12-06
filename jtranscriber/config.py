@@ -48,7 +48,8 @@ class Settings:
     show_sidebar: bool = True             # painel de sessões (esquerda)
     show_right_panel: bool = True         # painel de cartões (direita)
     collapsed_cards: list = field(default_factory=list)   # cartões minimizados: capture, overlay, audio
-    session_order: list = field(default_factory=list)     # ordem manual da lista de sessões (ids)
+    session_order: list = field(default_factory=list)     # ordem da lista: ids de sessão e "group:<id>"
+    session_groups: list = field(default_factory=list)    # grupos (pastas): {id, name, collapsed}
     vocab_hidden_cats: list = field(default_factory=list)  # categorias escondidas na aba Vocabulário
     vocab_hidden_jlpt: list = field(default_factory=list)  # níveis escondidos (5…1; 0 = sem nível)
     transcript_font: int = 16
