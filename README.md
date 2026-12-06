@@ -120,7 +120,9 @@ O medidor verde do cartão "Captura" (**Nível do áudio**) mostra se o áudio e
 
 Arquivos anexados: o áudio é extraído com PyAV (FFmpeg), dividido em trechos de até ~20 s cortados no meio das
 pausas (Silero VAD) — os trechos cobrem o áudio inteiro, sem descartar nada que o detector não reconheça como fala —
-e passa pela mesma transcrição, análise e tradução; o vídeo é reproduzido com Qt Multimedia.
+e passa pela mesma transcrição (sem o filtro de voz interno do Whisper, que cortava falas com música ao fundo;
+quando o Whisper não pontua, as frases são separadas nas pausas entre palavras), análise e tradução; o vídeo é
+reproduzido com Qt Multimedia.
 
 ```
 áudio do sistema ──► segmentação por pausas ──► Whisper (faster-whisper) ──► frases com tempo por palavra

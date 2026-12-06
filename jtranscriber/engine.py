@@ -45,6 +45,8 @@ SENTENCE_END = {"。", "！", "？", "!", "?", "…"}
 END_SILENCE_S = 0.6        # pausa que encerra uma frase
 KEEP_SILENCE_S = 1.0       # silêncio mantido na gravação (o resto é descartado)
 PARTIAL_EVERY_S = 1.0
+WORD_GAP_BREAK_S = 0.7     # pausa entre palavras que separa frases (quando o Whisper não pontua)
+STRETCHED_CHAR_S = 0.6     # palavra com mais que isso por caractere = esticada sobre uma pausa
 FILE_CHUNK_S = 20.0        # arquivos anexados: trechos de até ~20 s, cortados no meio das pausas
 # Texto de contexto em japonês natural (com kanji e pontuação): o Whisper imita o estilo do prompt,
 # o que reduz frases inteiras em hiragana e números por extenso.
@@ -321,7 +323,9 @@ class Engine(QObject):
             self.file_progress.emit(session.id, a / SAMPLE_RATE / max(total, 1e-6),
                                     t("Transcrevendo… {pos} de {total}", pos=_mmss(a / SAMPLE_RATE),
                                       total=_mmss(total)))
-            segs = self._transcribe_final(model, audio[a:b], a / SAMPLE_RATE, prompt)
+            # arquivos: sem o filtro de voz interno do Whisper — ele também corta fala que não reconhece
+            # (voz de desenho com música: "しんちゃんすごい!泳げるんだ!" sumia); silêncio o Whisper já ignora
+            segs = self._transcribe_final(model, audio[a:b], a / SAMPLE_RATE, prompt, vad=False)
             for seg in segs:
                 seg = session.add_segment(seg)
                 prompt = seg["text"][-60:]
@@ -537,10 +541,10 @@ class Engine(QObject):
                 return text
         return ""
 
-    def _whisper_words(self, model, audio, start, initial_prompt):
+    def _whisper_words(self, model, audio, start, initial_prompt, vad: bool = True):
         segs, _ = model.transcribe(
             audio, language="ja", beam_size=max(1, int(self.settings.beam_size)),
-            word_timestamps=True, condition_on_previous_text=False, vad_filter=True,
+            word_timestamps=True, condition_on_previous_text=False, vad_filter=vad,
             vad_parameters={"min_silence_duration_ms": 300, "threshold": 0.35},
             initial_prompt=initial_prompt, no_speech_threshold=0.6,
         )
@@ -553,17 +557,26 @@ class Engine(QObject):
                 words.append((w.word, start + w.start, start + w.end))
             if words:
                 breaks.add(len(words) - 1)
+        # pausa clara entre duas palavras também é fim de frase provável: o Whisper às vezes devolve
+        # vários diálogos seguidos sem pontuação nem quebra ("かっこ悪い僕なんか…ほいほいいいか…")
+        # Sem o filtro de voz, o Whisper "estica" a palavra que vem depois de uma pausa para cobri-la
+        # (僕 com 0,96 s, ほ com 1,54 s): palavra curta muito longa = começo de outra fala.
+        for i in range(len(words) - 1):
+            nxt = words[i + 1]
+            n = max(1, len(nxt[0].strip()))
+            if nxt[1] - words[i][2] >= WORD_GAP_BREAK_S or (nxt[2] - nxt[1]) / n >= STRETCHED_CHAR_S:
+                breaks.add(i)
         return words, breaks
 
-    def _transcribe_final(self, model, audio, start, prompt) -> list[dict]:
+    def _transcribe_final(self, model, audio, start, prompt, vad: bool = True) -> list[dict]:
         audio = self._gain(audio)
         try:
-            words, breaks = self._whisper_words(model, audio, start, PROMPT_PREFIX + prompt)
+            words, breaks = self._whisper_words(model, audio, start, PROMPT_PREFIX + prompt, vad)
             first = "".join(w[0] for w in words)
             if self._bad_text(first):
                 # só repetiu o texto de contexto ou alucinou (áudio baixo): tenta sem o contexto
                 log.info("transcrição descartada (%r); tentando sem o texto de contexto", first)
-                words, breaks = self._whisper_words(model, audio, start, None)
+                words, breaks = self._whisper_words(model, audio, start, None, vad)
         except Exception:
             log.exception("falha na transcrição")
             return []
