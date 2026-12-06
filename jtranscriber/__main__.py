@@ -98,6 +98,10 @@ def selftest() -> int:
     if sys.platform == "win32":
         check("pyaudiowpatch", lambda: __import__("pyaudiowpatch").__version__)
     check("PyAV (áudio/vídeo anexado)", lambda: __import__("av").__version__)
+    try:   # opcional: sem ele, a tradução continua com o NLLB
+        out(f"[ok] llama.cpp (tradutor LLM): {__import__('llama_cpp').__version__}")
+    except Exception:
+        out("[--] llama.cpp (tradutor LLM, opcional): não instalado")
     from PySide6.QtWidgets import QApplication
     check("Qt", lambda: QApplication.__module__)
     check("Qt Multimedia (vídeo)", lambda: __import__("PySide6.QtMultimedia", fromlist=["x"]).QMediaPlayer.__name__)

@@ -58,6 +58,18 @@ def _mmss(sec: float) -> str:
     return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60:02d}:{sec % 60:02d}"
 
 
+def _context_before(session: Session, seg: dict, lang: str, by: str, n: int = 4) -> list[tuple[str, str]]:
+    """As `n` frases anteriores a `seg` com a tradução feita pelo mesmo tradutor (contexto para o LLM)."""
+    segs = session.segments
+    i = next((k for k in range(len(segs) - 1, -1, -1) if segs[k]["id"] == seg["id"]), len(segs))
+    out = []
+    for g in segs[max(0, i - n):i]:
+        tr = g.get("translations", {}).get(lang)
+        if tr and g.get("tr_by", {}).get(lang, "nllb") == by:
+            out.append((g.get("text", ""), tr))
+    return out
+
+
 class Engine(QObject):
     partial = Signal(str, str, list)      # session_id, texto provisório, tokens (kana/romaji)
     partial_translation = Signal(str, str, str, str)  # session_id, texto, idioma, tradução
@@ -656,13 +668,16 @@ class Engine(QObject):
                         continue
                     try:
                         t0 = time.monotonic()
-                        outs = self.translator.translate_batch([seg["text"] for _, seg in items], lang)
-                        log.info("traduzido %d frase(s) → %s em %.2fs", len(items), lang, time.monotonic() - t0)
+                        by = self.translator.engine_id(lang)
+                        outs = self.translator.translate_batch([seg["text"] for _, seg in items], lang,
+                                                               context=_context_before(*items[0], lang, by))
+                        log.info("traduzido %d frase(s) → %s (%s) em %.2fs", len(items), lang, by,
+                                 time.monotonic() - t0)
                     except Exception:
                         log.exception("tradução")
                         continue
                     for (session, seg), out in zip(items, outs):
-                        session.update_segment(seg["id"], {"translations": {lang: out}})
+                        session.update_segment(seg["id"], {"translations": {lang: out}, "tr_by": {lang: by}})
                         self.segment_updated.emit(session.id, seg)
                 continue
             # ocioso: tradução provisória da frase em andamento
@@ -673,7 +688,7 @@ class Engine(QObject):
                 if langs:
                     session, text = slot
                     try:
-                        out = self.translator.translate_batch([text], langs[0])[0]
+                        out = self.translator.translate_batch([text], langs[0], quick=True)[0]
                         self.partial_translation.emit(session.id, text, langs[0], out)
                     except Exception:
                         log.exception("tradução provisória")
@@ -683,12 +698,13 @@ class Engine(QObject):
         """Traduz sob demanda segmentos antigos (ao reler uma sessão em outro idioma)."""
         def run():
             for seg in segs:
-                if lang in seg.get("translations", {}):
+                if not self.translator.needs_translation(seg, lang):
                     continue
                 try:
-                    cache = dict(seg.get("translations", {}))
-                    t = self.translator.translate(seg["text"], lang, cache)
-                    session.update_segment(seg["id"], {"translations": {lang: t}})
+                    by = self.translator.engine_id(lang)
+                    ctx = _context_before(session, seg, lang, by)
+                    t = self.translator.translate(seg["text"], lang, context=ctx)
+                    session.update_segment(seg["id"], {"translations": {lang: t}, "tr_by": {lang: by}})
                     self.segment_updated.emit(session.id, seg)
                 except Exception:
                     traceback.print_exc()
@@ -711,7 +727,7 @@ class Engine(QObject):
                             char_times.append((tk.get("t0", seg["start"]), tk.get("t1", seg["end"])))
                     tokens = japanese.analyze(text, char_times if len(char_times) == len(text) else None)
                     new_text = "".join(tk["s"] for tk in tokens)
-                    session.update_segment(seg["id"], {"tokens": tokens, "text": new_text, "translations": {}},
+                    session.update_segment(seg["id"], {"tokens": tokens, "text": new_text, "translations": {}, "tr_by": {}},
                                            replace=True)
                     words += japanese.count_words(tokens)
                 session.meta["words"] = words

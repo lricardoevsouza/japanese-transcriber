@@ -5,11 +5,11 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QFont, QFontMetrics
+from PySide6.QtCore import QRectF, QSize, QSizeF, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QStackedWidget, QVBoxLayout,
-    QWidget,
+    QApplication, QButtonGroup, QDialog, QFrame, QGraphicsRectItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView,
+    QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QSlider, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ..i18n import t
@@ -230,10 +230,8 @@ class VideoPanel(DropFrame):
         uv.addStretch(1)
         self.stack.addWidget(up)
 
-        # página 1: vídeo
-        from PySide6.QtMultimediaWidgets import QVideoWidget
-        self.video = QVideoWidget()
-        self.video.setStyleSheet("background: black;")
+        # página 1: vídeo (com a legenda desenhada por cima)
+        self.video = VideoView()
         self.stack.addWidget(self.video)
 
         self.progress = FileProgress()
@@ -253,15 +251,147 @@ class VideoPanel(DropFrame):
         self.accept_drop = on
 
 
+class VideoView(QGraphicsView):
+    """Vídeo numa cena gráfica, para poder desenhar a legenda por cima (um QVideoWidget comum fica
+    sempre na frente de qualquer widget sobreposto). A legenda fica centralizada na parte de baixo do
+    vídeo, sobre uma faixa escura, e o tamanho da fonte acompanha a altura do vídeo."""
+
+    REF_HEIGHT = 540     # altura do vídeo em que a fonte da legenda tem o tamanho configurado
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
+        self.setScene(QGraphicsScene(self))
+        self.setStyleSheet("background: black; border: none;")
+        self.setBackgroundBrush(QColor(0, 0, 0))
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
+        self.item = QGraphicsVideoItem()
+        self.item.setAspectRatioMode(Qt.KeepAspectRatio)
+        self.scene().addItem(self.item)
+        self.item.nativeSizeChanged.connect(lambda _s: self._layout())
+        self.sub_bg = QGraphicsRectItem()
+        self.sub_bg.setBrush(QColor(0, 0, 0, 165))
+        self.sub_bg.setPen(QPen(Qt.NoPen))
+        self.sub_bg.setZValue(1)
+        self.scene().addItem(self.sub_bg)
+        self.sub = QGraphicsTextItem()
+        self.sub.setZValue(2)
+        self.scene().addItem(self.sub)
+        self._sub_args: tuple | None = None    # (frase, opções, tamanho da fonte)
+        self._render_sub()
+
+    def video_rect(self) -> QRectF:
+        """Área ocupada pelo vídeo (sem as faixas pretas)."""
+        w, h = self.viewport().width(), self.viewport().height()
+        ns = self.item.nativeSize()
+        if ns.width() <= 0 or ns.height() <= 0:
+            return QRectF(0, 0, w, h)
+        scale = min(w / ns.width(), h / ns.height())
+        vw, vh = ns.width() * scale, ns.height() * scale
+        return QRectF((w - vw) / 2, (h - vh) / 2, vw, vh)
+
+    def set_subtitle(self, seg: dict | None, opts: dict | None = None, font_size: int = 22):
+        """Mostra a frase `seg` (ou nada) com os campos de `opts` (ja, kana, romaji, tr, lang)."""
+        self._sub_args = (seg, opts, font_size) if seg is not None and opts is not None else None
+        self._render_sub()
+
+    def _render_sub(self):
+        from .overlay import subtitle_block
+        html = ""
+        vr = self.video_rect()
+        if self._sub_args:
+            seg, opts, fs = self._sub_args
+            scale = max(0.6, min(1.6, vr.height() / self.REF_HEIGHT))
+            tr = seg.get("translations", {}).get(opts.get("lang", ""), "")
+            html = subtitle_block(seg.get("text", ""), seg.get("tokens", []), tr, opts, fs * scale)
+        if not html:
+            self.sub.hide()
+            self.sub_bg.hide()
+            return
+        self.sub.setHtml(f"<div align='center'>{html}</div>")
+        self.sub.setTextWidth(max(120.0, vr.width() * 0.9))
+        br = self.sub.boundingRect()
+        x = vr.center().x() - br.width() / 2
+        y = vr.bottom() - br.height() - max(8.0, vr.height() * 0.04)
+        self.sub.setPos(x, y)
+        self.sub_bg.setRect(QRectF(x - 6, y - 2, br.width() + 12, br.height() + 4))
+        self.sub.show()
+        self.sub_bg.show()
+
+    def _layout(self):
+        w, h = self.viewport().width(), self.viewport().height()
+        self.scene().setSceneRect(0, 0, w, h)
+        self.item.setPos(0, 0)
+        self.item.setSize(QSizeF(w, h))
+        self._render_sub()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._layout()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._layout()
+
+
+class SubtitlePopup(QFrame):
+    """Painel suspenso com as opções da legenda das sessões de vídeo: o que mostrar e o idioma (a
+    janela principal coloca aqui as mesmas opções do cartão da legenda flutuante) e o tamanho do texto."""
+    fontChanged = Signal(int)
+
+    def __init__(self, font_size: int, parent=None):
+        super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        box = QFrame()
+        box.setObjectName("filterPopup")
+        outer.addWidget(box)
+        v = QVBoxLayout(box)
+        v.setContentsMargins(14, 12, 14, 12)
+        v.setSpacing(10)
+        title = QLabel(t("Legenda"))
+        title.setObjectName("cardTitle")
+        v.addWidget(title)
+        note = QLabel(t("O que aparece na legenda do vídeo e na legenda flutuante:"))
+        note.setObjectName("small")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        self.body = QVBoxLayout()
+        self.body.setContentsMargins(0, 0, 0, 0)
+        v.addLayout(self.body)
+        row = QHBoxLayout()
+        lbl = QLabel(t("Tamanho"))
+        lbl.setObjectName("small")
+        row.addWidget(lbl)
+        self.size = QSlider(Qt.Horizontal)
+        self.size.setRange(12, 48)
+        self.size.setValue(int(font_size))
+        self.size.valueChanged.connect(self.fontChanged)
+        row.addWidget(self.size, 1)
+        v.addLayout(row)
+        self.setFixedWidth(280)
+
+    def show_above(self, anchor: QWidget):
+        """Abre acima do botão (a barra de reprodução fica embaixo do vídeo), alinhado à direita dele."""
+        self.adjustSize()
+        p = anchor.mapToGlobal(anchor.rect().topRight())
+        self.move(p.x() - self.width(), p.y() - self.height() - 6)
+        self.show()
+
+
 class VideoPlayer:
     """Reprodutor de vídeo com a mesma interface do Player de áudio (load/play/pause/seek/position)."""
 
-    def __init__(self, video_widget):
+    def __init__(self, video_view: "VideoView"):
         from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
         self._mp = QMediaPlayer()
         self._ao = QAudioOutput()
         self._mp.setAudioOutput(self._ao)
-        self._mp.setVideoOutput(video_widget)
+        self._mp.setVideoOutput(video_view.item)
         try:    # mantém o tom da voz ao mudar a velocidade (Qt 6.10+)
             if self._mp.pitchCompensationAvailability() != QMediaPlayer.PitchCompensationAvailability.Unavailable:
                 self._mp.setPitchCompensation(True)

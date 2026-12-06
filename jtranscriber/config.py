@@ -23,6 +23,10 @@ class Settings:
     session_show_translation: bool = True
     session_translation_lang: str = "en"
 
+    # Tradutor: "nllb" (padrão, todos os idiomas) ou "llm" (modelo local, só inglês e português)
+    translation_engine: str = "nllb"
+    llm_model: str = "hunyuan-mt-7b"
+
 
     # Transcrição
     model_size: str = "small"
@@ -38,6 +42,8 @@ class Settings:
     overlay_font: int = 22
     overlay_opacity: float = 0.78
     overlay_geometry: list = field(default_factory=list)
+    video_subtitles: bool = True          # sessões de vídeo: legenda desenhada sobre o vídeo (botão CC)
+    video_floating: bool = False          # sessões de vídeo: legenda flutuante acompanhando o vídeo
 
     # Interface
     ui_language: str = "en"               # en | pt

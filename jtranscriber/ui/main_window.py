@@ -29,10 +29,10 @@ from ..paths import resource_path
 from ..sessions import Session
 from ..translation import Translator, lang_name
 from . import theme
-from .display_options import DisplayOptions
+from .display_options import DisplayOptions, sym_chip
 from .icons import icon
 from .media_widgets import (
-    AUDIO_FILTER, KIND_ICON, VIDEO_FILTER, FileProgress, NewSessionDialog, VideoPanel, VideoPlayer,
+    AUDIO_FILTER, KIND_ICON, VIDEO_FILTER, FileProgress, NewSessionDialog, SubtitlePopup, VideoPanel, VideoPlayer,
     limit_session_name,
 )
 from .overlay import Overlay
@@ -308,6 +308,7 @@ class MainWindow(QMainWindow):
         self._file_msg: dict[str, str] = {}
         self._layout_kind: str | None = "listen"
         self._ov_seg: int | None = None          # frase mostrada na legenda durante a reprodução
+        self._vsub_seg: int | None = None        # frase mostrada sobre o vídeo
         self.session: Session | None = None       # sessão exibida
         self.sessions: dict[str, Session] = {}
         self._icons: list[tuple] = []             # (botão, ícone, papel da cor) para trocar de tema
@@ -453,6 +454,14 @@ class MainWindow(QMainWindow):
         self.card_session_audio.setVisible(kind in ("listen", "audio"))
         self.video_panel.setVisible(video)
         self.sess_opts.set_extras(video, (self.btn_reprocess_video, self.btn_reveal_video))
+        for b, _name in self._toggle_icons:
+            b.setVisible(video)
+        # as opções da legenda ficam no cartão "Legenda flutuante" ou, no vídeo, no painel das opções
+        home = self.sub_popup.body if video else self._ov_home
+        if self.ov_opts.parentWidget() is not home.parentWidget():
+            home.addWidget(self.ov_opts)
+        if not video:
+            self.video_panel.video.set_subtitle(None)
         tx = self.tx_column
         in_right = tx.parentWidget() is self.right_panel
         if video and not in_right:
@@ -568,6 +577,18 @@ class MainWindow(QMainWindow):
     def _refresh_icons(self):
         for w, name, role, size in self._icons:
             self._paint_icon(w, name, role, size)
+        if hasattr(self, "_toggle_icons"):
+            self._paint_toggles()
+        for w in (getattr(self, "ov_opts", None), getattr(self, "sess_opts", None)):
+            if w is not None:
+                w.refresh_icons()
+
+    def _paint_toggles(self):
+        """Ícones dos botões de legenda do vídeo: claros quando ligados (fundo escuro), escuros quando não."""
+        tk = theme.current()
+        for b, name in self._toggle_icons:
+            b.setIcon(icon(name, tk.accent_text if b.isChecked() else tk.text, 16))
+            b.setIconSize(QSize(16, 16))
 
     def _build_sidebar(self) -> QWidget:
         side = QWidget()
@@ -730,6 +751,22 @@ class MainWindow(QMainWindow):
         pb.addWidget(self.slider, 1)
         pb.addWidget(self.lbl_pos)
         pb.addWidget(self.speed)
+        # sessões de vídeo: legenda no vídeo (CC), legenda flutuante e opções da legenda
+        s = self.settings
+        self.btn_cc = sym_chip("", t("Legenda no vídeo"), s.video_subtitles)
+        self.btn_cc.toggled.connect(self._video_subtitles_toggled)
+        self.btn_float = sym_chip("", t("Legenda flutuante (sobre qualquer janela)"), s.video_floating)
+        self.btn_float.toggled.connect(self._video_floating_toggled)
+        self.btn_subopts = sym_chip("", t("Opções da legenda: o que mostrar, idioma e tamanho"), False)
+        self.btn_subopts.setCheckable(False)
+        self.btn_subopts.clicked.connect(self._show_subtitle_popup)
+        self._toggle_icons = [(self.btn_cc, "captions"), (self.btn_float, "picture-in-picture"),
+                              (self.btn_subopts, "sliders")]
+        for b, _name in self._toggle_icons:
+            b.toggled.connect(lambda _on, b=b: self._paint_toggles())
+            b.setVisible(False)
+            pb.addWidget(b)
+        self._paint_toggles()
         cv.addWidget(self.playbar)
         self.play_divider = divider()
         cv.addWidget(self.play_divider)
@@ -1108,6 +1145,9 @@ class MainWindow(QMainWindow):
                                       s.show_translation, s.translation_lang, vertical=True)
         self._wire_opts(self.ov_opts)
         cl.addWidget(self.ov_opts)
+        self._ov_home = cl
+        self.sub_popup = SubtitlePopup(s.overlay_font, self)
+        self.sub_popup.fontChanged.connect(self._subtitle_font_changed)
         v.addWidget(c)
 
         # ---- áudio da sessão
@@ -1185,13 +1225,29 @@ class MainWindow(QMainWindow):
 
     def _wire_opts(self, w: DisplayOptions):
         w.fill_langs(self.translator)
+        self._sync_lang(w)
         w.changed.connect(self._options_changed)
         w.languageRequested.connect(lambda code, w=w: self._lang_requested(w, code))
         w.moreRequested.connect(lambda: self._open_settings(tab=TAB_TRANSLATION))
 
     def _fill_langs(self):
+        changed = False
         for w in (self.ov_opts, self.sess_opts):
             w.fill_langs(self.translator)
+            changed |= self._sync_lang(w)
+        if changed:
+            self._apply_options()
+
+    def _sync_lang(self, w: DisplayOptions) -> bool:
+        """Salva o idioma que a caixa passou a mostrar, se ela o trocou (ex.: espanhol → inglês ao ativar o
+        LLM, que só traduz inglês e português)."""
+        attr = "session_translation_lang" if w is getattr(self, "sess_opts", None) else "translation_lang"
+        lang = w.values()["lang"]
+        if getattr(self.settings, attr) == lang:
+            return False
+        setattr(self.settings, attr, lang)
+        self.settings.save()
+        return True
 
     def _lang_requested(self, w: DisplayOptions, code: str):
         def apply():
@@ -1235,6 +1291,7 @@ class MainWindow(QMainWindow):
             self._translate_vocab()
         self.overlay.set_options(**self.ov_opts.values())
         self._ensure_translations()
+        self._video_sub_follow(force=True)
 
     def _ensure_translations(self):
         """Traduz sob demanda segmentos que ainda não têm o idioma escolhido."""
@@ -1244,12 +1301,13 @@ class MainWindow(QMainWindow):
         langs = []
         if s.session_show_translation:
             langs.append(s.session_translation_lang)
-        if self._overlay_follows_playback() and s.show_translation and s.translation_lang not in langs:
-            langs.append(s.translation_lang)      # a legenda flutuante acompanha a reprodução
+        subtitle = self._overlay_follows_playback() or self._video_subtitles_on()
+        if subtitle and s.show_translation and s.translation_lang not in langs:
+            langs.append(s.translation_lang)      # a legenda (flutuante ou no vídeo) acompanha a reprodução
         for lang in langs:
             if not self.translator.is_available(lang):
                 continue
-            missing = [g for g in self.session.segments if lang not in g.get("translations", {})]
+            missing = [g for g in self.session.segments if self.translator.needs_translation(g, lang)]
             if missing:
                 self.engine.translate_segments(self.session, lang, missing)
 
@@ -1917,6 +1975,8 @@ class MainWindow(QMainWindow):
         if ((self.engine.session is not None and self.engine.session.id == sid)
                 or (self._overlay_follows_playback() and self.session.id == sid)):
             self.overlay.update_segment(seg)
+        if self.session and self.session.id == sid and self._vsub_seg is not None:
+            self._video_sub_follow(force=True)      # ex.: a tradução da frase mostrada chegou
 
     def _on_stats(self, sid: str, duration: float, words: int):
         s = self.sessions.get(sid)
@@ -2016,6 +2076,7 @@ class MainWindow(QMainWindow):
             self.slider.setValue(int(self.player.position * 10))
         self.slider.blockSignals(False)
         self.lbl_pos.setText(f"{fmt_time(self.player.position)} / {fmt_time(dur)}")
+        self._video_sub_follow()
 
     # ================================================================ dicionário
     def _token_clicked(self, si: int, gi: int, pos):
@@ -2043,10 +2104,74 @@ class MainWindow(QMainWindow):
             self.overlay.hide()
 
     def _overlay_follows_playback(self) -> bool:
-        """Ao reproduzir uma sessão já transcrita (ouvir ou áudio anexado), a legenda flutuante acompanha
-        o áudio que está tocando. Enquanto o app ouve/grava, ela mostra a transcrição ao vivo."""
-        return (self.session is not None and self.session.kind in ("listen", "audio")
-                and self.ov_switch.isChecked() and not self.engine.running)
+        """Ao reproduzir uma sessão já transcrita, a legenda flutuante acompanha o áudio/vídeo que está
+        tocando (no vídeo, se o botão da legenda flutuante estiver ligado). Enquanto o app ouve/grava,
+        ela mostra a transcrição ao vivo."""
+        if self.session is None or self.engine.running:
+            return False
+        if self.session.kind == "video":
+            return self.settings.video_floating
+        return self.session.kind in ("listen", "audio") and self.ov_switch.isChecked()
+
+    def _video_subtitles_on(self) -> bool:
+        return self.session is not None and self.session.kind == "video" and self.settings.video_subtitles
+
+    # ---- legenda das sessões de vídeo
+    def _video_sub_follow(self, force: bool = False):
+        """Mostra sobre o vídeo a frase do ponto atual da reprodução."""
+        vv = self.video_panel.video
+        if not self._video_subtitles_on():
+            if self._vsub_seg is not None or force:
+                vv.set_subtitle(None)
+            self._vsub_seg = None
+            return
+        pos = self.player.position
+        idx = None
+        for i, g in enumerate(self.session.segments):
+            if g["start"] <= pos + 0.05:
+                idx = i
+            else:
+                break
+        # some depois do fim da frase (com uma pequena folga), como uma legenda comum
+        if idx is not None and pos > self.session.segments[idx]["end"] + 0.6:
+            idx = None
+        if idx == self._vsub_seg and not force:
+            return
+        self._vsub_seg = idx
+        seg = self.session.segments[idx] if idx is not None else None
+        vv.set_subtitle(seg, self.ov_opts.values(), self.settings.overlay_font)
+
+    def _video_subtitles_toggled(self, on: bool):
+        self.settings.video_subtitles = on
+        self.settings.save()
+        if on:
+            self._ensure_translations()
+        self._video_sub_follow(force=True)
+
+    def _video_floating_toggled(self, on: bool):
+        self.settings.video_floating = on
+        self.settings.save()
+        if self.engine.running:
+            return
+        if on and self._overlay_follows_playback():
+            self._ov_seg = None
+            self.overlay.show()
+            self._overlay_follow(self.player.position)
+            self._ensure_translations()
+        elif not on:
+            self.overlay.hide()
+
+    def _show_subtitle_popup(self):
+        self.sub_popup.size.blockSignals(True)
+        self.sub_popup.size.setValue(int(self.settings.overlay_font))
+        self.sub_popup.size.blockSignals(False)
+        self.sub_popup.show_above(self.btn_subopts)
+
+    def _subtitle_font_changed(self, size: int):
+        self.settings.overlay_font = size
+        self.settings.save()
+        self.overlay.set_style(size, self.settings.overlay_opacity)
+        self._video_sub_follow(force=True)
 
     def _overlay_follow(self, pos: float):
         segs = self.session.segments if self.session else []

@@ -185,11 +185,135 @@ def split_ja_utterances(text: str, pattern: re.Pattern = _UTTERANCE_END) -> list
     return out or [text]
 
 
+# ====================================================================== LLM (opcional)
+# Modelos de linguagem locais (GGUF, via llama.cpp): traduzem com o contexto das frases anteriores
+# (sujeito oculto, quem fala, tom), o que o NLLB não faz. Só inglês e português.
+LLM_LANGS = ("en", "pb")
+# (chave, nome, repositório no Hugging Face, arquivo, tamanho aproximado)
+LLM_MODELS = [
+    ("hunyuan-mt-7b", "Hunyuan-MT 7B — especializado em tradução [recomendado]", "mradermacher/Hunyuan-MT-7B-GGUF",
+     "Hunyuan-MT-7B.Q4_K_M.gguf", "4.6 GB"),
+    ("qwen3-8b", "Qwen3 8B", "Qwen/Qwen3-8B-GGUF", "Qwen3-8B-Q4_K_M.gguf", "5.0 GB"),
+    ("gemma3-4b", "Gemma 3 4B — leve e rápido", "bartowski/google_gemma-3-4b-it-GGUF",
+     "google_gemma-3-4b-it-Q4_K_M.gguf", "2.5 GB"),
+]
+LLM_CONTEXT_LINES = 4      # frases anteriores enviadas como contexto
+_LLM_LANG_NAME = {"en": "English", "pb": "Brazilian Portuguese"}
+_THINK_RE = re.compile(r"<think>.*?</think>", re.S)
+# respostas que explicam em vez de traduzir (comum com nomes ou falas soltas: "しんのすけ")
+_MEANS_RE = re.compile(r"(?:means|translates to|significa|se traduz como)\s*[“\"]([^”\"]+)[”\"]", re.I)
+_EXPLAIN_RE = re.compile(r"more context|mais contexto|more information|mais informaç|is likely a|parece ser um|"
+                         r"japanese (?:term|word|name|phrase)|direct (?:english )?equivalent", re.I)
+
+
+def llm_runtime_available() -> bool:
+    try:
+        import llama_cpp  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _llm_info(key: str):
+    return next((m for m in LLM_MODELS if m[0] == key), None)
+
+
+class LLM:
+    def __init__(self):
+        self._llm = None
+        self._key = ""
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def path(key: str) -> Path:
+        return translate_dir() / "llm" / key
+
+    @classmethod
+    def file(cls, key: str) -> Path | None:
+        info = _llm_info(key)
+        return cls.path(key) / info[3] if info else None
+
+    def installed(self, key: str) -> bool:
+        f = self.file(key)
+        return bool(f) and f.exists() and (self.path(key) / ".complete").exists()
+
+    def download(self, key: str, progress=None) -> None:
+        from .models import download_repo
+        _, name, repo, fname, _ = _llm_info(key)
+        download_repo(repo, self.path(key), name, progress, files=[fname])
+
+    def remove(self, key: str) -> None:
+        with self._lock:
+            if self._key == key:
+                self._llm, self._key = None, ""
+        shutil.rmtree(self.path(key), ignore_errors=True)
+
+    def _load(self, key: str):
+        if self._key != key:
+            from llama_cpp import Llama
+            log.info("carregando LLM %s", key)
+            self._llm = None
+            self._llm = Llama(model_path=str(self.file(key)), n_ctx=2048, n_gpu_layers=-1, verbose=False)
+            self._key = key
+            if not getattr(self, "_atexit", False):
+                import atexit
+                atexit.register(self.unload)   # sem isso, o llama.cpp (Metal) aborta ao fechar o app
+                self._atexit = True
+
+    def unload(self) -> None:
+        with self._lock:
+            if self._llm is not None:
+                try:
+                    self._llm.close()
+                except Exception:
+                    pass
+            self._llm, self._key = None, ""
+
+    @staticmethod
+    def _messages(key: str, text: str, lang: str, context: list[tuple[str, str]]) -> list[dict]:
+        """O contexto vai como conversa: cada frase anterior é um pedido e a tradução dela, a resposta.
+        Assim o modelo vê quem fala e o que aconteceu, e responde só a última frase, no mesmo formato."""
+        target = _LLM_LANG_NAME[lang]
+        system = (
+            f"You translate Japanese subtitles into natural, fluent {target}. Each message is one line of a "
+            "conversation; the previous messages are the lines said before it. The Japanese comes from automatic "
+            "speech recognition (anime, dramas, podcasts, textbook audio), so it may have small mistakes: "
+            "translate what the speaker most likely meant. Japanese often omits the subject: infer it from the "
+            "previous lines. Keep the tone (casual, polite, childish) and keep names in Latin letters. "
+            "Reply with the translation of the last line only.")
+        ask = f"Translate the following segment into {target}, without additional explanation.\n\n"
+        msgs = [{"role": "system", "content": system}]
+        for ja, tr in context:
+            msgs += [{"role": "user", "content": ask + ja}, {"role": "assistant", "content": tr}]
+        msgs.append({"role": "user", "content": ask + text + (" /no_think" if key.startswith("qwen3") else "")})
+        return msgs
+
+    def translate(self, key: str, text: str, lang: str, context: list[tuple[str, str]]) -> str:
+        """Tradução da frase, ou "" se o modelo explicou em vez de traduzir (quem chama usa outra)."""
+        text = text.strip()
+        if not text:
+            return ""
+        with self._lock:
+            self._load(key)
+            r = self._llm.create_chat_completion(self._messages(key, text, lang, context), temperature=0.0,
+                                                 max_tokens=24 + len(text) * 3)
+        out = _THINK_RE.sub("", r["choices"][0]["message"]["content"] or "").strip()
+        out = " ".join(out.split())
+        m = _MEANS_RE.search(out)
+        if m:                                   # 'Hakko side made” means “Go quickly to the other side.'
+            out = m.group(1)
+        elif len(out) > len(text) * 5 + 40 or (_EXPLAIN_RE.search(out) and len(out) > len(text) * 3 + 20):
+            log.info("LLM explicou em vez de traduzir %r: %r", text, out[:120])
+            return ""
+        return out.strip("\"“”「」").strip()
+
+
 # ====================================================================== interface usada pelo app
 class Translator:
     def __init__(self, settings=None):
         self.settings = settings
         self.nllb = NLLB()
+        self.llm = LLM()
         self._cache: dict[tuple[str, str], str] = {}
 
     @staticmethod
@@ -200,15 +324,41 @@ class Translator:
                 log.info("removendo pacote antigo do Argos: %s", d)
                 shutil.rmtree(d, ignore_errors=True)
 
+    # ---- motor escolhido
+    def llm_key(self) -> str:
+        """Modelo LLM em uso, ou "" se o motor escolhido é o NLLB (ou o LLM não está pronto)."""
+        s = self.settings
+        if s is None or getattr(s, "translation_engine", "nllb") != "llm":
+            return ""
+        key = getattr(s, "llm_model", "")
+        return key if self.llm.installed(key) and llm_runtime_available() else ""
+
+    def engine_id(self, lang: str) -> str:
+        """Quem traduz para `lang`: "llm:<modelo>" (só inglês e português) ou "nllb"."""
+        key = self.llm_key()
+        return f"llm:{key}" if key and lang in LLM_LANGS else "nllb"
+
+    @staticmethod
+    def needs_translation(seg: dict, lang: str) -> bool:
+        """O segmento ainda não tem tradução para `lang`. Trocar de tradutor não refaz as traduções
+        existentes: isso só acontece ao reprocessar a sessão (que apaga as traduções)."""
+        return lang not in seg.get("translations", {})
+
     # ---- disponibilidade
     def installed(self) -> bool:
         return self.nllb.installed()
 
     def is_available(self, lang: str) -> bool:
-        return self.nllb.installed() and lang in NLLB_CODES
+        return (self.nllb.installed() and lang in NLLB_CODES) or self.engine_id(lang) != "nllb"
 
     def installed_languages(self) -> list[str]:
-        return self.languages() if self.nllb.installed() else []
+        if self.nllb.installed():
+            return self.languages()
+        return list(LLM_LANGS) if self.llm_key() else []
+
+    def menu_languages(self) -> list[str]:
+        """Idiomas oferecidos na escolha de idioma: com o LLM ativo, só os dele (inglês e português)."""
+        return list(LLM_LANGS) if self.llm_key() else list(dict.fromkeys(["en", "pb"] + self.installed_languages()))
 
     @staticmethod
     def languages() -> list[str]:
@@ -230,15 +380,45 @@ class Translator:
         self._cache.clear()
 
     # ---- tradução
-    def translate(self, text: str, lang: str, cache: dict | None = None) -> str:
+    def translate(self, text: str, lang: str, cache: dict | None = None,
+                  context: list[tuple[str, str]] | None = None) -> str:
         if cache is not None and lang in cache:
             return cache[lang]
-        out = self.translate_batch([text], lang)[0]
+        out = self.translate_batch([text], lang, context)[0]
         if cache is not None:
             cache[lang] = out
         return out
 
-    def translate_batch(self, texts: list[str], lang: str) -> list[str]:
+    def translate_batch(self, texts: list[str], lang: str, context: list[tuple[str, str]] | None = None,
+                        quick: bool = False) -> list[str]:
+        """Traduz frases consecutivas em japonês. `context`: frases anteriores e suas traduções
+        [(japonês, tradução)], usadas pelo LLM.
+        quick=True (frase provisória, ao vivo): prefere o NLLB, que é instantâneo, se estiver instalado."""
+        eid = self.engine_id(lang)
+        if eid == "nllb" or (quick and self.nllb.installed()):
+            return self._nllb_batch(texts, lang)
+        key = eid.split(":", 1)[1]
+        ctx = [(ja, tr) for ja, tr in (context or []) if ja.strip() and tr][-LLM_CONTEXT_LINES:]
+        out = []
+        for text in texts:
+            tr = self.llm.translate(key, text, lang, ctx) or self._fallback(text, lang)
+            out.append(tr)
+            if text.strip() and tr:
+                ctx = (ctx + [(text.strip(), tr)])[-LLM_CONTEXT_LINES:]
+        return out
+
+    def _fallback(self, text: str, lang: str) -> str:
+        """Quando o LLM não traduz uma fala: falas curtas (geralmente um nome solto, "しんのすけ") viram
+        romaji; as mais longas vão para o NLLB, se estiver instalado."""
+        if not text.strip():
+            return ""
+        if len(re.sub(r"[\W_ー]", "", text)) > 6 and self.nllb.installed():
+            return self._nllb_batch([text], lang)[0]
+        from . import japanese
+        rom = japanese.romaji_line(japanese.analyze(text))
+        return rom[:1].upper() + rom[1:]
+
+    def _nllb_batch(self, texts: list[str], lang: str) -> list[str]:
         """Traduz frases em japonês. Falas curtas emendadas por vírgula (そうなんですか、楽しみですね)
         são traduzidas separadamente e juntadas: juntas, o NLLB costuma se perder."""
         pieces, owners = [], []            # (fala, índice da frase, alternativa dividida por "し、"?)
@@ -271,11 +451,12 @@ class Translator:
         return [" ".join(parts) for parts in joined]
 
     def can_translate_from_en(self, lang: str) -> bool:
-        return lang == "en" or self.is_available(lang)
+        """Significados do dicionário (inglês → idioma): sempre com o NLLB."""
+        return lang == "en" or (self.nllb.installed() and lang in NLLB_CODES)
 
     def translate_many_from_en(self, texts: list[str], lang: str) -> list[str]:
         """Traduz textos em inglês (significados do dicionário), com cache."""
-        if lang == "en" or not self.is_available(lang):
+        if not self.can_translate_from_en(lang) or lang == "en":
             return list(texts)
         todo = list(dict.fromkeys(t for t in texts if (lang, t) not in self._cache))
         if todo:

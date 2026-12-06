@@ -19,6 +19,11 @@ from .i18n import t
 from .paths import sessions_dir
 
 
+# campos de segmento que são dicionários por idioma: atualizações são mescladas
+# translations: idioma → tradução; tr_by: idioma → tradutor que a fez ("nllb" ou "llm:<modelo>")
+MERGED_FIELDS = ("translations", "tr_by")
+
+
 class Session:
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -143,8 +148,8 @@ class Session:
                     s = segs.get(rec["patch"])
                     if s is not None:
                         for k, v in rec["fields"].items():
-                            if k == "translations" and not rec.get("replace"):
-                                s.setdefault("translations", {}).update(v)
+                            if k in MERGED_FIELDS and not rec.get("replace"):
+                                s.setdefault(k, {}).update(v)
                             else:
                                 s[k] = v
                 else:
@@ -210,13 +215,14 @@ class Session:
             return seg
 
     def update_segment(self, seg_id: int, fields: dict, replace: bool = False):
-        """Atualiza campos de um segmento. Traduções são mescladas, a não ser com replace=True."""
+        """Atualiza campos de um segmento. Traduções (e o tradutor de cada uma) são mescladas, a não ser
+        com replace=True."""
         with self._lock:
             for s in reversed(self.segments):
                 if s["id"] == seg_id:
                     for k, v in fields.items():
-                        if k == "translations" and not replace:
-                            s.setdefault("translations", {}).update(v)
+                        if k in MERGED_FIELDS and not replace:
+                            s.setdefault(k, {}).update(v)
                         else:
                             s[k] = v
                     break

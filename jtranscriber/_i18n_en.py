@@ -325,4 +325,35 @@ EN = {
     "{name} — {n} sessões · clique para recolher ou expandir": "{name} — {n} sessions · click to collapse or expand",
     "Mover para grupo": "Move to group",
     "Tirar do grupo": "Remove from group",
+    # ---- tradutor LLM
+    "NLLB-200 — rápido, todos os idiomas [padrão]": "NLLB-200 — fast, all languages [default]",
+    "LLM — melhor qualidade, entende o contexto (só inglês e português)":
+        "LLM — better quality, understands context (English and Portuguese only)",
+    "Tradutor:": "Translator:",
+    "Legenda no vídeo": "Subtitles on the video",
+    "Legenda flutuante (sobre qualquer janela)": "Floating subtitles (over any window)",
+    "Opções da legenda: o que mostrar, idioma e tamanho": "Subtitle options: what to show, language and size",
+    "O que aparece na legenda do vídeo e na legenda flutuante:": "What the video subtitles and the floating subtitles show:",
+    "Tamanho": "Size",
+    "Modelo:": "Model:",
+    "⚠️ O componente llama.cpp (llama-cpp-python) não está instalado neste computador; enquanto isso, o NLLB continua sendo usado.":
+        "⚠️ The llama.cpp component (llama-cpp-python) is not installed on this computer; meanwhile, NLLB is still used.",
+    "✅ Modelo instalado (offline). Inglês e português são traduzidos por ele. As traduções já feitas não mudam; para refazê-las com o LLM, use Reprocessar na sessão.":
+        "✅ Model installed (offline). English and Portuguese are translated by it. Existing translations don't change; to redo them with the LLM, use Reprocess in the session.",
+    "⬇️ Modelo não instalado. Baixe-o uma vez e depois ele funciona sem internet. Até lá, o NLLB continua sendo usado.":
+        "⬇️ Model not installed. Download it once and then it works without internet. Until then, NLLB is still used.",
+    "O LLM traduz levando em conta as frases anteriores (quem fala, sujeito oculto, tom): o resultado é bem mais natural que o do NLLB, porém mais lento — traduzir uma sessão para um idioma novo pode levar alguns minutos. A frase provisória ao ouvir e os significados do dicionário continuam com o NLLB.":
+        "The LLM translates taking the previous lines into account (who is speaking, omitted subject, tone): the result is much more natural than NLLB's, but slower — translating a session into a new language may take a few minutes. The provisional line while listening and dictionary meanings keep using NLLB.",
+    "Idiomas:": "Languages:",
+    "inglês e português (com o LLM ativo, só eles aparecem na escolha de idioma)":
+        "English and Portuguese (with the LLM on, only these appear in the language menu)",
+    "⏳ Com o LLM, traduzir para um idioma novo pode levar alguns minutos":
+        "⏳ With the LLM, translating into a new language may take a few minutes",
+    "Hunyuan-MT 7B — especializado em tradução [recomendado]": "Hunyuan-MT 7B — specialized in translation [recommended]",
+    "Gemma 3 4B — leve e rápido": "Gemma 3 4B — light and fast",
+    "Baixar modelo": "Download model",
+    "Remover modelo": "Remove model",
+    "Baixando modelo de tradução": "Downloading translation model",
+    "Remover este modelo? As traduções já salvas nas sessões continuam.":
+        "Remove this model? Translations already saved in sessions are kept.",
 }

@@ -8,14 +8,14 @@ from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
-    QMessageBox, QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QMessageBox, QPushButton, QSlider, QSpinBox, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ..config import WHISPER_MODELS, Settings
 from ..dictionary import Dictionary
 from ..i18n import LANGUAGES, t
 from ..paths import data_dir
-from ..translation import Translator, lang_name
+from ..translation import LLM_MODELS, Translator, lang_name, llm_runtime_available
 from .tasks import run_with_dialog
 
 TAB_GENERAL, TAB_TRANSCRIPTION, TAB_TRANSLATION, TAB_DICTIONARY, TAB_APPEARANCE, TAB_STORAGE = range(6)
@@ -36,7 +36,7 @@ class SettingsDialog(QDialog):
     def __init__(self, settings: Settings, translator: Translator, dictionary: Dictionary, parent=None):
         super().__init__(parent)
         self.setWindowTitle(t("Configurações"))
-        self.resize(620, 500)
+        self.resize(640, 580)
         self.s, self.translator, self.dictionary = settings, translator, dictionary
         tabs = QTabWidget(self)
         tabs.setDocumentMode(True)
@@ -90,12 +90,30 @@ class SettingsDialog(QDialog):
         tabs.addTab(w, t("Transcrição"))
 
         # ---------------------------------------------------- tradução
+        # no topo, a escolha do tradutor; embaixo, só a parte do tradutor escolhido
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(18, 18, 18, 18)
+        v.setSpacing(12)
+        f = QFormLayout()
+        f.setContentsMargins(0, 0, 0, 0)
+        self.engine = QComboBox()
+        self.engine.addItem(t("NLLB-200 — rápido, todos os idiomas [padrão]"), "nllb")
+        self.engine.addItem(t("LLM — melhor qualidade, entende o contexto (só inglês e português)"), "llm")
+        self.engine.setCurrentIndex(max(0, self.engine.findData(settings.translation_engine)))
+        lbl_engine = QLabel(t("Tradutor:"))
+        f.addRow(lbl_engine, self.engine)
+        v.addLayout(f)
+        self.tr_pages = QStackedWidget()
+        v.addWidget(self.tr_pages, 1)
+
+        # página do NLLB
+        pg = QWidget()
+        pv = QVBoxLayout(pg)
+        pv.setContentsMargins(0, 0, 0, 0)
         self.tr_status = QLabel()
         self.tr_status.setWordWrap(True)
-        v.addWidget(self.tr_status)
+        pv.addWidget(self.tr_status)
         h = QHBoxLayout()
         self.btn_install = QPushButton(t("Baixar tradutor"))
         self.btn_install.setObjectName("primary")
@@ -103,15 +121,55 @@ class SettingsDialog(QDialog):
         h.addWidget(self.btn_install)
         h.addWidget(self.btn_remove)
         h.addStretch(1)
-        v.addLayout(h)
-        v.addWidget(_note(t("Idiomas disponíveis (escolha na legenda ou na sessão):")))
+        pv.addLayout(h)
+        pv.addWidget(_note(t("Idiomas disponíveis (escolha na legenda ou na sessão):")))
         self.langs = QListWidget()
         self.langs.setSelectionMode(QListWidget.NoSelection)
-        v.addWidget(self.langs, 1)
+        pv.addWidget(self.langs, 1)
         self.btn_install.clicked.connect(self._install_translator)
         self.btn_remove.clicked.connect(self._remove_translator)
+        self.tr_pages.addWidget(pg)
+
+        # página do LLM
+        pg = QWidget()
+        pv = QVBoxLayout(pg)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setSpacing(10)
+        f = QFormLayout()
+        f.setContentsMargins(0, 0, 0, 0)
+        self.llm_model = QComboBox()
+        lbl_model = QLabel(t("Modelo:"))
+        f.addRow(lbl_model, self.llm_model)
+        lbl_langs = QLabel(t("Idiomas:"))
+        f.addRow(lbl_langs, QLabel(t("inglês e português (com o LLM ativo, só eles aparecem na escolha de idioma)")))
+        pv.addLayout(f)
+        width = max(lbl.sizeHint().width() for lbl in (lbl_engine, lbl_model, lbl_langs))
+        for lbl in (lbl_engine, lbl_model, lbl_langs):     # alinha as caixas das duas linhas
+            lbl.setMinimumWidth(width)
+        self.llm_status = QLabel()
+        self.llm_status.setWordWrap(True)
+        pv.addWidget(self.llm_status)
+        h = QHBoxLayout()
+        self.btn_llm_get = QPushButton(t("Baixar modelo"))
+        self.btn_llm_get.setObjectName("primary")
+        self.btn_llm_del = QPushButton(t("Remover modelo"))
+        h.addWidget(self.btn_llm_get)
+        h.addWidget(self.btn_llm_del)
+        h.addStretch(1)
+        pv.addLayout(h)
+        self.llm_note = _note("")
+        pv.addWidget(self.llm_note)
+        pv.addStretch(1)
+        self.tr_pages.addWidget(pg)
+
+        self._fill_llm_models(settings.llm_model)
+        self.engine.currentIndexChanged.connect(self._llm_label)
+        self.llm_model.currentIndexChanged.connect(self._llm_label)
+        self.btn_llm_get.clicked.connect(self._install_llm)
+        self.btn_llm_del.clicked.connect(self._remove_llm)
         tabs.addTab(w, t("Tradução"))
         self._tr_label()
+        self._llm_label()
 
         # ---------------------------------------------------- dicionário
         w = QWidget()
@@ -213,6 +271,58 @@ class SettingsDialog(QDialog):
             self._tr_label()
             self.languagesChanged.emit()
 
+    # ---------------------------------------------------------------- tradutor LLM
+    def _fill_llm_models(self, current: str):
+        self.llm_model.blockSignals(True)
+        self.llm_model.clear()
+        for key, name, _repo, _file, size in LLM_MODELS:
+            mark = "✅ " if self.translator.llm.installed(key) else ""
+            self.llm_model.addItem(f"{mark}{t(name)} ({size})", key)
+        self.llm_model.setCurrentIndex(max(0, self.llm_model.findData(current)))
+        self.llm_model.blockSignals(False)
+
+    def _llm_label(self):
+        llm = self.engine.currentData() == "llm"
+        self.tr_pages.setCurrentIndex(1 if llm else 0)
+        key = self.llm_model.currentData()
+        ok = self.translator.llm.installed(key)
+        runtime = llm_runtime_available()
+        if not runtime:
+            msg = t("⚠️ O componente llama.cpp (llama-cpp-python) não está instalado neste computador; "
+                    "enquanto isso, o NLLB continua sendo usado.")
+        elif ok:
+            msg = t("✅ Modelo instalado (offline). Inglês e português são traduzidos por ele. As traduções já "
+                    "feitas não mudam; para refazê-las com o LLM, use Reprocessar na sessão.")
+        else:
+            msg = t("⬇️ Modelo não instalado. Baixe-o uma vez e depois ele funciona sem internet. Até lá, o NLLB "
+                    "continua sendo usado.")
+        self.llm_status.setText(msg)
+        self.btn_llm_get.setVisible(not ok and runtime)
+        self.btn_llm_del.setVisible(ok)
+        self.llm_note.setText(t(
+            "O LLM traduz levando em conta as frases anteriores (quem fala, sujeito oculto, tom): o resultado é "
+            "bem mais natural que o do NLLB, porém mais lento — traduzir uma sessão para um idioma novo pode "
+            "levar alguns minutos. A frase provisória ao ouvir e os significados do dicionário continuam com o "
+            "NLLB."))
+
+    def _install_llm(self):
+        key = self.llm_model.currentData()
+
+        def done(_):
+            self._fill_llm_models(key)
+            self._llm_label()
+
+        run_with_dialog(self, t("Baixando modelo de tradução"), lambda p: self.translator.llm.download(key, p),
+                        done, lambda m: QMessageBox.warning(self, t("Erro"), t("Falha ao baixar:\n{msg}", msg=m)))
+
+    def _remove_llm(self):
+        key = self.llm_model.currentData()
+        if QMessageBox.question(self, t("Remover"), t("Remover este modelo? As traduções já salvas nas sessões "
+                                "continuam.")) == QMessageBox.Yes:
+            self.translator.llm.remove(key)
+            self._fill_llm_models(key)
+            self._llm_label()
+
     # ---------------------------------------------------------------- dicionário
     def _dict_label(self):
         if self.dictionary.installed():
@@ -238,5 +348,7 @@ class SettingsDialog(QDialog):
         s.overlay_font = self.ov_font.value()
         s.overlay_opacity = self.ov_op.value() / 100
         s.transcript_font = self.tr_font.value()
+        s.translation_engine = self.engine.currentData()
+        s.llm_model = self.llm_model.currentData()
         s.save()
         self.accept()

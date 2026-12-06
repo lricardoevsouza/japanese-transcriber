@@ -10,4 +10,5 @@ numpy>=1.26
 platformdirs>=4
 sentencepiece>=0.2
 requests>=2.31
+llama-cpp-python>=0.3.16; sys_platform != "win32"   # tradutor LLM (opcional); compila o llama.cpp na instalação
 PyAudioWPatch>=0.2.12; sys_platform == "win32"

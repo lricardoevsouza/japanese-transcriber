@@ -184,6 +184,11 @@ QMenu::separator {{ height: 1px; background: {tk.border}; margin: 4px 6px; }}
 QMenu::right-arrow {{ width: 8px; height: 8px; }}
 
 /* ---------- chips (opções de exibição) */
+QPushButton#symChip {{ background: {tk.card}; border: 1px solid {tk.border}; border-radius: 13px; padding: 0;
+                       min-width: 30px; max-width: 30px; min-height: 26px; max-height: 26px; font-weight: 600; }}
+QPushButton#symChip:hover {{ background: {tk.hover}; }}
+QPushButton#symChip:checked {{ background: {tk.accent}; color: {tk.accent_text}; border-color: {tk.accent}; }}
+QPushButton#symChip:disabled {{ color: {tk.faint}; }}
 QCheckBox#chip {{ background: {tk.card}; border: 1px solid {tk.border}; border-radius: 13px;
                   padding: 4px 11px; color: {tk.muted}; }}
 QCheckBox#chip:hover {{ background: {tk.hover}; }}

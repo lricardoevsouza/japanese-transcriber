@@ -11,6 +11,29 @@ from ..i18n import t
 from ..japanese import kana_line, romaji_line
 
 
+def subtitle_block(text: str, tokens: list, tr: str, opts: dict, font_size: float, dim: bool = False) -> str:
+    """HTML de uma frase da legenda (japonês, kana, romaji e tradução, conforme `opts`), usado pela
+    legenda flutuante e pela legenda dentro do vídeo."""
+    a = 0.55 if dim else 1.0
+
+    def c(rgb):
+        return f"rgba({rgb},{a})"
+
+    fs = font_size
+    out = []
+    if opts.get("ja") and text:
+        out.append(f"<div style='font-size:{fs:.0f}px; color:{c('255,255,255')}'>{escape(text)}</div>")
+    if opts.get("kana") and tokens:
+        out.append(f"<div style='font-size:{fs * 0.75:.0f}px; color:{c('159,208,255')}'>"
+                   f"{escape(kana_line(tokens))}</div>")
+    if opts.get("romaji") and tokens:
+        out.append(f"<div style='font-size:{fs * 0.7:.0f}px; color:{c('208,208,208')}'>"
+                   f"{escape(romaji_line(tokens))}</div>")
+    if opts.get("tr") and tr:
+        out.append(f"<div style='font-size:{fs * 0.8:.0f}px; color:{c('182,240,176')}'><i>{escape(tr)}</i></div>")
+    return "".join(out)
+
+
 class Overlay(QWidget):
     closed = Signal()
     geometryChanged = Signal(list)
@@ -89,25 +112,7 @@ class Overlay(QWidget):
             self._render()
 
     def _block(self, text: str, tokens: list, tr: str, scale: float, dim: bool) -> str:
-        fs = self.font_size * scale
-        o = self.opts
-        a = 0.55 if dim else 1.0
-
-        def c(rgb):
-            return f"rgba({rgb},{a})"
-
-        out = []
-        if o["ja"] and text:
-            out.append(f"<div style='font-size:{fs:.0f}px; color:{c('255,255,255')}'>{escape(text)}</div>")
-        if o["kana"] and tokens:
-            out.append(f"<div style='font-size:{fs * 0.75:.0f}px; color:{c('159,208,255')}'>"
-                       f"{escape(kana_line(tokens))}</div>")
-        if o["romaji"] and tokens:
-            out.append(f"<div style='font-size:{fs * 0.7:.0f}px; color:{c('208,208,208')}'>"
-                       f"{escape(romaji_line(tokens))}</div>")
-        if o["tr"] and tr:
-            out.append(f"<div style='font-size:{fs * 0.8:.0f}px; color:{c('182,240,176')}'><i>{escape(tr)}</i></div>")
-        return "".join(out)
+        return subtitle_block(text, tokens, tr, self.opts, self.font_size * scale, dim)
 
     def _html(self, scale: float, with_previous: bool) -> str:
         o = self.opts

@@ -10,13 +10,17 @@ IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform == "win32"
 
 datas = []
-for pkg in ("faster_whisper", "unidic_lite", "cutlet"):
-    datas += collect_data_files(pkg)
+for pkg in ("faster_whisper", "unidic_lite", "cutlet", "llama_cpp"):
+    try:
+        datas += collect_data_files(pkg)
+    except Exception:
+        pass
 datas.append((str(ROOT / "assets" / "logo.png"), "assets"))     # logo da barra lateral
 datas.append((str(ROOT / "assets" / "jlpt.tsv"), "assets"))     # níveis do JLPT (aba Vocabulário)
 
 binaries = []
-for pkg in ("ctranslate2", "fugashi", "sounddevice", "_sounddevice_data", "sentencepiece", "onnxruntime"):
+for pkg in ("ctranslate2", "fugashi", "sounddevice", "_sounddevice_data", "sentencepiece", "onnxruntime",
+            "llama_cpp"):
     try:
         binaries += collect_dynamic_libs(pkg)
     except Exception:

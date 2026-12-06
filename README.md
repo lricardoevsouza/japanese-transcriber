@@ -6,11 +6,20 @@
 Ouve o áudio do computador (vídeos, anime, podcasts, chamadas…) e transcreve o japonês em tempo real —
 ou transcreve um **arquivo de áudio ou vídeo** que você anexar:
 
-- **Japonês** (com kanji) · **Kana** (hiragana/katakana) · **Romaji** · **Tradução** — exiba qualquer combinação,
+- **Japonês** (漢) · **Kana** (あ) · **Romaji** (A) · **Tradução** (ícone de tradução) — exiba qualquer combinação,
   com configurações **independentes** para a legenda flutuante (cartão "Legenda flutuante") e para o texto da
   sessão (chips "Exibir" acima do texto).
 - Tradução **offline** direto do japonês (NLLB-200, ~620 MB, um download para ~50 idiomas na lista).
   O idioma padrão da tradução é o inglês; troque na caixa de idioma. Obs.: o português do NLLB tende ao de Portugal.
+- Tradutor **LLM opcional** (só inglês e português): um modelo de linguagem local
+  (llama.cpp) que traduz levando em conta as frases anteriores (quem fala, sujeito oculto, tom), com resultado bem
+  mais natural que o NLLB, porém mais lento (~0,5–1 s por frase num Mac com chip Apple). Em Configurações → Tradução, escolha o tradutor no topo; com o LLM, escolha e baixe o modelo:
+  **Hunyuan-MT 7B** (4,6 GB, recomendado), **Qwen3 8B** (5 GB) ou **Gemma 3 4B** (2,5 GB, leve). Trocar de
+  tradutor não muda as traduções já feitas: para refazê-las, use **Reprocessar** na sessão; ao ouvir, a frase provisória continua com o NLLB (instantâneo). Com o LLM
+  ativo, a escolha de idioma mostra só inglês e português, com um aviso de que traduzir para um idioma novo pode levar
+  alguns minutos (voltar a um idioma já traduzido é instantâneo). Falas que
+  o LLM não consegue traduzir (um nome solto, por exemplo) viram romaji ou ficam com o NLLB.
+  No Windows, por enquanto, o tradutor LLM não vem instalado (o llama.cpp precisa ser compilado lá).
 - **Legenda flutuante** sobre qualquer janela, enquanto você assiste.
 - **Três tipos de sessão** (escolhidos em **+ Nova**):
   - **Ouvir áudio** — transcreve em tempo real o que toca no computador (cartões *Captura*, *Legenda flutuante* e
@@ -22,6 +31,8 @@ ou transcreve um **arquivo de áudio ou vídeo** que você anexar:
   - **Anexar vídeo** — transcreve o áudio de um vídeo (mp4, mkv, mov, webm…) e o reproduz no próprio app: o vídeo
     ocupa o centro da janela e o texto fica à direita (~1/3 da tela), com a palavra falada destacada enquanto o
     vídeo toca. O vídeo é copiado para a pasta da sessão (o arquivo original não é alterado).
+    Na barra de reprodução: **CC** liga a legenda desenhada sobre o vídeo, o botão ao lado liga a **legenda
+    flutuante** acompanhando o vídeo, e o terceiro abre as opções da legenda (o que mostrar, idioma e tamanho).
     Ao lado do idioma ficam **Reprocessar** (refaz a análise do texto e a tradução) e o ícone de pasta, que abre a
     pasta da sessão com o vídeo selecionado. Se faltar espaço, os botões passam para a linha de baixo.
 - A transcrição de arquivos aparece aos poucos, com barra de progresso; pode ser **pausada** e continuada depois
@@ -138,7 +149,7 @@ reproduzido com Qt Multimedia.
 | `jtranscriber/engine.py` | captura → segmentação → transcrição → tradução (threads) |
 | `jtranscriber/audio/` | captura por SO, WAV contínuo, reprodutor, extração do áudio de arquivos (`decode.py`) |
 | `jtranscriber/japanese.py` | tokenização, kana, romaji, alinhamento de tempo |
-| `jtranscriber/translation.py` | tradutor NLLB-200 (download e uso com CTranslate2) |
+| `jtranscriber/translation.py` | tradutores: NLLB-200 (CTranslate2) e LLM opcional (llama.cpp, com contexto) |
 | `jtranscriber/dictionary.py` | JMdict + KANJIDIC2 → SQLite |
 | `jtranscriber/sessions.py` | sessões em disco |
 | `jtranscriber/vocabulary.py`, `ui/vocab_view.py` | aba Vocabulário: palavras diferentes, classe, nível JLPT (`assets/jlpt.tsv`) e significado |
@@ -159,6 +170,10 @@ O app baixa estes componentes na primeira vez que são usados; cada um tem sua p
 |---|---|---|
 | [Whisper](https://github.com/openai/whisper) via [faster-whisper](https://github.com/SYSTRAN/faster-whisper) | transcrição | MIT |
 | [NLLB-200](https://huggingface.co/facebook/nllb-200-distilled-600M) (Meta) | tradução | **CC-BY-NC 4.0 — uso não comercial** |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) via [llama-cpp-python](https://github.com/abetlen/llama-cpp-python) | tradutor LLM (opcional) | MIT |
+| [Hunyuan-MT 7B](https://huggingface.co/tencent/Hunyuan-MT-7B) (Tencent) | tradutor LLM (opcional) | Tencent Hunyuan Community License (não vale na UE, Reino Unido e Coreia do Sul) |
+| [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B) (Alibaba) | tradutor LLM (opcional) | Apache 2.0 |
+| [Gemma 3 4B](https://huggingface.co/google/gemma-3-4b-it) (Google) | tradutor LLM (opcional) | Gemma Terms of Use |
 | [JMdict / KANJIDIC2](https://www.edrdg.org/) via [jmdict-simplified](https://github.com/scriptin/jmdict-simplified) | dicionário | CC BY-SA 4.0 (EDRDG) |
 | [UniDic](https://clrd.ninjal.ac.jp/unidic/) (unidic-lite) + [fugashi](https://github.com/polm/fugashi) | análise do japonês | BSD / MIT |
 | [cutlet](https://github.com/polm/cutlet) | romaji | MIT |
